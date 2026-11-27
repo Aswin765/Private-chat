@@ -1,0 +1,94 @@
+/* PrivateChat service worker: offline app shell + push notifications.
+   Chat data is NOT cached here – it lives encrypted-in-transit / in IndexedDB only. */
+const CACHE = 'privatechat-shell-v1'
+const SHELL = ['/', '/index.html', '/manifest.webmanifest', '/icons/icon-192.png', '/icons/icon-512.png']
+
+self.addEventListener('install', (event) => {
+  event.waitUntil(caches.open(CACHE).then((c) => c.addAll(SHELL)).then(() => self.skipWaiting()))
+})
+
+self.addEventListener('activate', (event) => {
+  event.waitUntil(
+    caches
+      .keys()
+      .then((keys) => Promise.all(keys.filter((k) => k !== CACHE).map((k) => caches.delete(k))))
+      .then(() => self.clients.claim()),
+  )
+})
+
+self.addEventListener('fetch', (event) => {
+  const req = event.request
+  const url = new URL(req.url)
+  if (req.method !== 'GET' || url.origin !== self.location.origin) return // never touch API calls
+
+  if (req.mode === 'navigate') {
+    // Network first so updates arrive quickly; fall back to the cached shell when offline.
+    event.respondWith(
+      fetch(req)
+        .then((res) => {
+          const copy = res.clone()
+          caches.open(CACHE).then((c) => c.put('/index.html', copy))
+          return res
+        })
+        .catch(() => caches.match('/index.html')),
+    )
+    return
+  }
+
+  if (url.pathname.startsWith('/assets/') || url.pathname.startsWith('/icons/')) {
+    // Hashed build assets never change – cache first.
+    event.respondWith(
+      caches.match(req).then(
+        (hit) =>
+          hit ||
+          fetch(req).then((res) => {
+            if (res.ok) {
+              const copy = res.clone()
+              caches.open(CACHE).then((c) => c.put(req, copy))
+            }
+            return res
+          }),
+      ),
+    )
+  }
+})
+
+self.addEventListener('push', (event) => {
+  let data = { title: 'PrivateChat', body: 'New message' }
+  try {
+    data = { ...data, ...event.data.json() }
+  } catch {
+    /* ignore malformed payload */
+  }
+
+  event.waitUntil(
+    self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then((clients) => {
+      // App already open and visible – it shows the message itself.
+      if (clients.some((c) => c.visibilityState === 'visible')) return
+      return self.registration.showNotification(data.title, {
+        body: data.body,
+        tag: data.tag || 'privatechat',
+        renotify: true,
+        icon: '/icons/icon-192.png',
+        badge: '/icons/icon-192.png',
+        data: { peerId: data.tag },
+      })
+    }),
+  )
+})
+
+self.addEventListener('notificationclick', (event) => {
+  event.notification.close()
+  const peerId = event.notification.data?.peerId
+  const target = peerId ? `/?chat=${encodeURIComponent(peerId)}` : '/'
+  event.waitUntil(
+    self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then((clients) => {
+      const existing = clients.find((c) => new URL(c.url).origin === self.location.origin)
+      if (existing) {
+        existing.postMessage({ type: 'open-chat', peerId })
+        return existing.focus()
+      }
+      return self.clients.openWindow(target)
+    }),
+  )
+})

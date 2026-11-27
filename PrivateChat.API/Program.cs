@@ -1,0 +1,186 @@
+using System.Threading.RateLimiting;
+using Microsoft.AspNetCore.Authentication.JwtBearer;
+using Microsoft.AspNetCore.HttpOverrides;
+using Microsoft.AspNetCore.SignalR;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.IdentityModel.Tokens;
+using PrivateChat.API.Data;
+using PrivateChat.API.Endpoints;
+using PrivateChat.API.Hubs;
+using PrivateChat.API.Services;
+
+// Helper: `dotnet run -- generate-vapid` prints a key pair for push notifications.
+if (args.Contains("generate-vapid"))
+{
+    var keys = WebPush.VapidHelper.GenerateVapidKeys();
+    Console.WriteLine($"Push__VapidPublicKey={keys.PublicKey}");
+    Console.WriteLine($"Push__VapidPrivateKey={keys.PrivateKey}");
+    return;
+}
+
+var builder = WebApplication.CreateBuilder(args);
+var config = builder.Configuration;
+var isDev = builder.Environment.IsDevelopment();
+
+// ---------- Options ----------
+builder.Services.Configure<AuthOptions>(config.GetSection("Auth"));
+builder.Services.Configure<JwtOptions>(config.GetSection("Jwt"));
+builder.Services.Configure<PushOptions>(config.GetSection("Push"));
+builder.Services.Configure<ChatOptions>(config.GetSection("Chat"));
+
+var jwtOptions = config.GetSection("Jwt").Get<JwtOptions>() ?? new JwtOptions();
+if (jwtOptions.Key.Length < 32)
+    throw new InvalidOperationException("Jwt:Key must be at least 32 characters (set the Jwt__Key environment variable).");
+
+// ---------- Database (Neon Postgres in production, SQLite file for local development) ----------
+var connectionString = config["DATABASE_URL"] ?? config.GetConnectionString("Default");
+builder.Services.AddDbContext<AppDbContext>(o =>
+{
+    if (!string.IsNullOrWhiteSpace(connectionString))
+        o.UseNpgsql(DbUrl.ToNpgsql(connectionString));
+    else if (isDev)
+        o.UseSqlite("Data Source=privatechat-dev.db");
+    else
+        throw new InvalidOperationException("Set DATABASE_URL (Neon Postgres connection string).");
+});
+
+// ---------- Auth ----------
+builder.Services
+    .AddAuthentication(JwtBearerDefaults.AuthenticationScheme)
+    .AddJwtBearer(o =>
+    {
+        o.MapInboundClaims = false;
+        o.TokenValidationParameters = new TokenValidationParameters
+        {
+            ValidateIssuer = true,
+            ValidIssuer = jwtOptions.Issuer,
+            ValidateAudience = true,
+            ValidAudience = jwtOptions.Audience,
+            ValidateIssuerSigningKey = true,
+            IssuerSigningKey = TokenService.SigningKey(jwtOptions),
+            ValidateLifetime = true,
+            ClockSkew = TimeSpan.FromSeconds(30),
+            NameClaimType = "sub",
+        };
+        // Browsers can't set headers on WebSockets, so SignalR sends the token in the query string.
+        o.Events = new JwtBearerEvents
+        {
+            OnMessageReceived = ctx =>
+            {
+                var token = ctx.Request.Query["access_token"];
+                if (!string.IsNullOrEmpty(token) && ctx.HttpContext.Request.Path.StartsWithSegments("/hubs"))
+                    ctx.Token = token;
+                return Task.CompletedTask;
+            },
+        };
+    });
+builder.Services.AddAuthorization();
+
+// ---------- CORS (only the React app's origin) ----------
+var origins = (config["Cors:AllowedOrigins"] ?? "")
+    .Split([',', ';', ' '], StringSplitOptions.RemoveEmptyEntries)
+    .Select(o => o.TrimEnd('/'))
+    .ToArray();
+builder.Services.AddCors(o => o.AddDefaultPolicy(p => p
+    .WithOrigins(origins)
+    .AllowAnyHeader()
+    .AllowAnyMethod()
+    .SetPreflightMaxAge(TimeSpan.FromHours(1))));
+
+// ---------- Rate limiting ----------
+builder.Services.AddRateLimiter(o =>
+{
+    o.RejectionStatusCode = StatusCodes.Status429TooManyRequests;
+
+    static string Key(HttpContext ctx) =>
+        ctx.User.FindFirst("sub")?.Value ?? ctx.Connection.RemoteIpAddress?.ToString() ?? "unknown";
+
+    o.AddPolicy("auth", ctx => RateLimitPartition.GetFixedWindowLimiter(
+        ctx.Connection.RemoteIpAddress?.ToString() ?? "unknown",
+        _ => new FixedWindowRateLimiterOptions { PermitLimit = 20, Window = TimeSpan.FromMinutes(1) }));
+    o.AddPolicy("api", ctx => RateLimitPartition.GetFixedWindowLimiter(Key(ctx),
+        _ => new FixedWindowRateLimiterOptions { PermitLimit = 300, Window = TimeSpan.FromMinutes(1) }));
+    o.AddPolicy("upload", ctx => RateLimitPartition.GetFixedWindowLimiter(Key(ctx),
+        _ => new FixedWindowRateLimiterOptions { PermitLimit = 30, Window = TimeSpan.FromMinutes(1) }));
+});
+
+// ---------- App services ----------
+builder.Services.AddSingleton<AllowList>();
+builder.Services.AddSingleton<PresenceTracker>();
+builder.Services.AddSingleton<PushService>();
+builder.Services.AddSingleton<HubRateLimiter>();
+builder.Services.AddSingleton<IUserIdProvider, SubUserIdProvider>();
+builder.Services.AddScoped<TokenService>();
+builder.Services.AddHostedService<CleanupService>();
+
+builder.Services.AddSignalR(o =>
+{
+    o.MaximumReceiveMessageSize = 128 * 1024;
+    o.EnableDetailedErrors = isDev;
+});
+
+// Render / most hosts terminate HTTPS at a proxy in front of the container.
+builder.Services.Configure<ForwardedHeadersOptions>(o =>
+{
+    o.ForwardedHeaders = ForwardedHeaders.XForwardedFor | ForwardedHeaders.XForwardedProto;
+    o.ForwardLimit = 1;
+    o.KnownIPNetworks.Clear();
+    o.KnownProxies.Clear();
+});
+
+builder.Services.AddOpenApi();
+
+var app = builder.Build();
+
+// Create tables on first start (no migrations needed for this small schema).
+using (var scope = app.Services.CreateScope())
+{
+    await scope.ServiceProvider.GetRequiredService<AppDbContext>().Database.EnsureCreatedAsync();
+}
+
+app.UseForwardedHeaders();
+
+if (isDev) app.MapOpenApi();
+else app.UseHsts();
+
+// Security headers – this is a JSON API, nothing should ever render or frame it.
+app.Use(async (ctx, next) =>
+{
+    var h = ctx.Response.Headers;
+    h.XContentTypeOptions = "nosniff";
+    h.XFrameOptions = "DENY";
+    h["Referrer-Policy"] = "no-referrer";
+    h.ContentSecurityPolicy = "default-src 'none'; frame-ancestors 'none'";
+    h["Cross-Origin-Resource-Policy"] = "cross-origin";
+    await next();
+});
+
+app.UseCors();
+app.UseAuthentication();
+app.UseAuthorization();
+app.UseRateLimiter();
+
+app.MapGet("/health", () => Results.Ok(new { status = "ok" }));
+app.MapAuthEndpoints();
+app.MapUserEndpoints();
+app.MapAttachmentEndpoints();
+app.MapPushEndpoints();
+app.MapHub<ChatHub>("/hubs/chat");
+
+app.Run();
+
+/// <summary>Neon gives a postgres:// URL; Npgsql wants key=value pairs.</summary>
+static class DbUrl
+{
+    public static string ToNpgsql(string value)
+    {
+        if (!value.StartsWith("postgres://") && !value.StartsWith("postgresql://")) return value;
+
+        var uri = new Uri(value);
+        var userInfo = Uri.UnescapeDataString(uri.UserInfo).Split(':', 2);
+        var db = uri.AbsolutePath.Trim('/');
+        var port = uri.Port > 0 ? uri.Port : 5432;
+        return $"Host={uri.Host};Port={port};Database={db};Username={userInfo[0]};" +
+               $"Password={(userInfo.Length > 1 ? userInfo[1] : "")};SSL Mode=Require;Maximum Pool Size=10";
+    }
+}

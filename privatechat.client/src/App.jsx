@@ -1,0 +1,186 @@
+import { useCallback, useEffect, useState } from 'react'
+import './App.css'
+import Login from './components/Login'
+import ChatList from './components/ChatList'
+import ChatView from './components/ChatView'
+import ContactInfo from './components/ContactInfo'
+import Menu from './components/Menu'
+import { IconLock } from './components/Icons'
+import { getConfig, getSession, logout, onSessionChange } from './lib/api'
+import { ChatClient } from './lib/chat'
+import { disablePush } from './lib/push'
+
+export default function App() {
+  const [session, setSession] = useState(getSession)
+  const [config, setConfig] = useState(null)
+  const [configError, setConfigError] = useState('')
+
+  const fetchConfig = useCallback(
+    () =>
+      getConfig()
+        .then(setConfig)
+        .catch(() => setConfigError('Can’t reach the server. It may be waking up – please try again in a moment.')),
+    [],
+  )
+
+  useEffect(() => {
+    fetchConfig()
+    return onSessionChange(setSession)
+  }, [fetchConfig])
+
+  const retryConfig = () => {
+    setConfigError('')
+    fetchConfig()
+  }
+
+  if (!session) return <Login config={config} configError={configError} onRetry={retryConfig} />
+  return <ChatApp key={session.user.id} me={session.user} config={config} />
+}
+
+function ChatApp({ me, config }) {
+  const [client, setClient] = useState(null)
+  const [error, setError] = useState('')
+  const [version, setVersion] = useState(0)
+  const [connectionState, setConnectionState] = useState('connecting')
+  const [activePeer, setActivePeer] = useState(() => new URLSearchParams(location.search).get('chat'))
+  const [showInfo, setShowInfo] = useState(false)
+  const [showMenu, setShowMenu] = useState(false)
+  const [replaced, setReplaced] = useState(false)
+
+  // Boot the chat engine.
+  useEffect(() => {
+    const c = new ChatClient(me)
+    let raf = 0
+    const onChange = () => {
+      cancelAnimationFrame(raf)
+      raf = requestAnimationFrame(() => setVersion((v) => v + 1))
+    }
+    const onConn = () => setConnectionState(c.connectionState)
+    const onReplaced = () => setReplaced(true)
+    c.addEventListener('change', onChange)
+    c.addEventListener('connection', onConn)
+    c.addEventListener('replaced', onReplaced)
+
+    let stopped = false
+    c.init()
+      .then(() => {
+        if (stopped) return
+        setClient(c)
+        return c.start()
+      })
+      .catch((e) => !stopped && setError(e.message || 'Could not start.'))
+
+    return () => {
+      stopped = true
+      c.removeEventListener('change', onChange)
+      c.removeEventListener('connection', onConn)
+      c.removeEventListener('replaced', onReplaced)
+      c.stop()
+    }
+  }, [me])
+
+  // Tell the engine which chat is open (for read receipts), and mirror it in the URL.
+  useEffect(() => {
+    client?.setActivePeer(activePeer)
+    const url = activePeer ? `?chat=${encodeURIComponent(activePeer)}` : location.pathname
+    history.replaceState(null, '', url)
+  }, [client, activePeer])
+
+  useEffect(() => {
+    if (!client) return
+    const onVisible = () => document.visibilityState === 'visible' && activePeer && client.markRead(activePeer)
+    const onSwMessage = (e) => e.data?.type === 'open-chat' && e.data.peerId && setActivePeer(e.data.peerId)
+    document.addEventListener('visibilitychange', onVisible)
+    navigator.serviceWorker?.addEventListener('message', onSwMessage)
+    return () => {
+      document.removeEventListener('visibilitychange', onVisible)
+      navigator.serviceWorker?.removeEventListener('message', onSwMessage)
+    }
+  }, [client, activePeer])
+
+  const doLogout = async () => {
+    // Best effort: unsubscribe from push, but never let it block signing out.
+    await Promise.race([disablePush().catch(() => {}), new Promise((r) => setTimeout(r, 3000))])
+    await logout()
+  }
+
+  if (error) {
+    return (
+      <div className="center-screen">
+        <p>{error}</p>
+        <button className="btn-secondary" onClick={() => location.reload()}>
+          Retry
+        </button>
+        <button className="btn-link" onClick={doLogout}>
+          Sign out
+        </button>
+      </div>
+    )
+  }
+  if (!client) return <div className="center-screen muted">Unlocking your chats…</div>
+
+  return (
+    <div className={`layout ${activePeer ? 'has-chat' : ''}`}>
+      {replaced && (
+        <div className="banner">
+          Your account was opened on another device, so new messages now go there.
+          <button
+            className="btn-link"
+            onClick={async () => {
+              await client.reclaimDevice()
+              setReplaced(false)
+            }}
+          >
+            Use this phone instead
+          </button>
+        </div>
+      )}
+
+      <ChatList
+        client={client}
+        version={version}
+        me={me}
+        activePeer={activePeer}
+        onOpen={setActivePeer}
+        onOpenMenu={() => setShowMenu(true)}
+        connectionState={connectionState}
+      />
+
+      <main className="main">
+        {activePeer && client.contacts.has(activePeer) ? (
+          <ChatView
+            key={activePeer}
+            client={client}
+            version={version}
+            peerId={activePeer}
+            onBack={() => setActivePeer(null)}
+            onInfo={() => setShowInfo(true)}
+            maxBytes={config?.maxAttachmentBytes}
+          />
+        ) : (
+          <div className="chat-empty">
+            <img src="/icons/icon-192.png" alt="" width="96" height="96" />
+            <h2>PrivateChat</h2>
+            <p className="muted">Pick a contact to start chatting.</p>
+            <p className="muted small">
+              <IconLock /> End-to-end encrypted
+            </p>
+          </div>
+        )}
+      </main>
+
+      {showInfo && activePeer && (
+        <ContactInfo
+          client={client}
+          peerId={activePeer}
+          onClose={() => setShowInfo(false)}
+          onDeleted={() => {
+            setShowInfo(false)
+            setActivePeer(null)
+          }}
+        />
+      )}
+      {showMenu && <Menu me={me} config={config} onClose={() => setShowMenu(false)} onLogout={doLogout} />}
+    </div>
+  )
+}

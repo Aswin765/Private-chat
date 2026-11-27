@@ -1,0 +1,70 @@
+import { useEffect, useState } from 'react'
+import Avatar from './Avatar'
+import { IconClose, IconLock } from './Icons'
+import { safetyNumber } from '../lib/crypto'
+
+export default function ContactInfo({ client, peerId, onClose, onDeleted }) {
+  const peer = client.contacts.get(peerId)
+  const [code, setCode] = useState(null)
+
+  useEffect(() => {
+    if (peer?.pinnedKey) safetyNumber(client.identity.publicJwk, peer.pinnedKey).then(setCode)
+  }, [client, peer?.pinnedKey])
+
+  if (!peer) return null
+
+  const deleteChat = async () => {
+    if (!confirm(`Delete all messages with ${peer.name} from this phone? This cannot be undone.`)) return
+    await client.deleteChat(peerId)
+    onDeleted()
+  }
+
+  return (
+    <div className="modal-backdrop" onClick={onClose}>
+      <div className="modal" role="dialog" aria-modal="true" aria-label="Contact info" onClick={(e) => e.stopPropagation()}>
+        <button className="icon-btn modal-close" onClick={onClose} aria-label="Close">
+          <IconClose />
+        </button>
+        <div className="contact-head">
+          <Avatar user={peer} size={88} />
+          <h2>{peer.name}</h2>
+          <p className="muted">{peer.email}</p>
+        </div>
+
+        <section className="safety">
+          <h3>
+            <IconLock size={16} /> Encryption
+          </h3>
+          {peer.keyChanged && (
+            <p className="warn">
+              {peer.name}&apos;s security code changed. This is normal if they got a new phone or reinstalled the app. Compare the numbers below to be sure.
+            </p>
+          )}
+          {code ? (
+            <>
+              <p className="muted small">
+                Compare this safety number with {peer.name} (in person or on a call). If it matches on both phones, your chat is
+                private end to end and nobody, including the server, can read it.
+              </p>
+              <div className="safety-grid">
+                {code.map((g, i) => (
+                  <span key={i}>{g}</span>
+                ))}
+              </div>
+              <label className="check">
+                <input type="checkbox" checked={!!peer.verified} onChange={(e) => client.setVerified(peerId, e.target.checked)} />
+                Mark as verified
+              </label>
+            </>
+          ) : (
+            <p className="muted small">{peer.name} hasn&apos;t set up encryption yet.</p>
+          )}
+        </section>
+
+        <button className="btn-danger" onClick={deleteChat}>
+          Delete chat from this phone
+        </button>
+      </div>
+    </div>
+  )
+}

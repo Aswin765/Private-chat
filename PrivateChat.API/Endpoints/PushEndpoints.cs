@@ -1,0 +1,72 @@
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Options;
+using PrivateChat.API.Data;
+using PrivateChat.API.Hubs;
+using PrivateChat.API.Services;
+
+namespace PrivateChat.API.Endpoints;
+
+public static class PushEndpoints
+{
+    // Only real browser push services – prevents the server being used to call arbitrary URLs (SSRF).
+    private static readonly string[] AllowedPushHosts =
+    [
+        "fcm.googleapis.com", "updates.push.services.mozilla.com", "web.push.apple.com", ".push.apple.com",
+        ".notify.windows.com", ".push.services.mozilla.com",
+    ];
+
+    public static void MapPushEndpoints(this WebApplication app)
+    {
+        // Public, non-secret settings the React app needs at runtime.
+        app.MapGet("/api/config", (IOptions<AuthOptions> auth, IOptions<PushOptions> push, IOptions<ChatOptions> chat) =>
+            new ClientConfig(auth.Value.GoogleClientId, push.Value.Enabled ? push.Value.VapidPublicKey : null,
+                chat.Value.MaxAttachmentBytes))
+            .RequireRateLimiting("auth");
+
+        var g = app.MapGroup("/api/push").RequireAuthorization().RequireRateLimiting("api");
+
+        g.MapPost("/subscribe", async (PushSubscribeRequest req, HttpContext ctx, AppDbContext db) =>
+        {
+            if (!IsAllowedEndpoint(req.Endpoint) || string.IsNullOrEmpty(req.P256dh) || string.IsNullOrEmpty(req.Auth)
+                || req.P256dh.Length > 200 || req.Auth.Length > 100)
+                return Results.BadRequest("Invalid push subscription.");
+
+            var me = ctx.User.GetUserId();
+            var existing = await db.PushSubscriptions.FirstOrDefaultAsync(s => s.Endpoint == req.Endpoint);
+            if (existing is null)
+            {
+                db.PushSubscriptions.Add(new PushSubscriptionEntity
+                    { UserId = me, Endpoint = req.Endpoint, P256dh = req.P256dh, Auth = req.Auth });
+            }
+            else
+            {
+                existing.UserId = me;
+                existing.P256dh = req.P256dh;
+                existing.Auth = req.Auth;
+            }
+
+            // Keep at most 5 devices per user.
+            await db.SaveChangesAsync();
+            var extra = await db.PushSubscriptions.Where(s => s.UserId == me)
+                .OrderByDescending(s => s.CreatedAt).Skip(5).Select(s => s.Id).ToListAsync();
+            if (extra.Count > 0) await db.PushSubscriptions.Where(s => extra.Contains(s.Id)).ExecuteDeleteAsync();
+
+            return Results.NoContent();
+        });
+
+        g.MapPost("/unsubscribe", async (PushUnsubscribeRequest req, HttpContext ctx, AppDbContext db) =>
+        {
+            var me = ctx.User.GetUserId();
+            await db.PushSubscriptions.Where(s => s.UserId == me && s.Endpoint == req.Endpoint).ExecuteDeleteAsync();
+            return Results.NoContent();
+        });
+    }
+
+    private static bool IsAllowedEndpoint(string? endpoint)
+    {
+        if (endpoint is null || endpoint.Length > 1000) return false;
+        if (!Uri.TryCreate(endpoint, UriKind.Absolute, out var uri) || uri.Scheme != Uri.UriSchemeHttps) return false;
+        var host = uri.Host.ToLowerInvariant();
+        return AllowedPushHosts.Any(h => h.StartsWith('.') ? host.EndsWith(h) : host == h);
+    }
+}

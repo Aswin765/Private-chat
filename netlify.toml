@@ -1,0 +1,15 @@
+# Netlify build settings for the React PWA.
+# In Netlify: Site settings → Environment variables → add VITE_API_URL = https://<your-render-app>.onrender.com
+[build]
+  base = "privatechat.client"
+  command = "npm ci && npm run build"
+  publish = "dist"
+
+[build.environment]
+  NODE_VERSION = "22"
+
+# Single-page app: every route serves index.html
+[[redirects]]
+  from = "/*"
+  to = "/index.html"
+  status = 200
