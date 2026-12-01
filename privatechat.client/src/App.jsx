@@ -155,6 +155,7 @@ function ChatApp({ me, config }) {
             peerId={activePeer}
             onBack={() => setActivePeer(null)}
             onInfo={() => setShowInfo(true)}
+            onOpenChat={setActivePeer}
             maxBytes={config?.maxAttachmentBytes}
           />
         ) : (
@@ -180,7 +181,7 @@ function ChatApp({ me, config }) {
           }}
         />
       )}
-      {showMenu && <Menu me={me} config={config} onClose={() => setShowMenu(false)} onLogout={doLogout} />}
+      {showMenu && <Menu client={client} me={me} config={config} onClose={() => setShowMenu(false)} onLogout={doLogout} />}
     </div>
   )
 }

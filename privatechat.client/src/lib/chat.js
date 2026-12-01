@@ -10,9 +10,20 @@ import {
   generateIdentity,
   normalizeJwk,
 } from './crypto'
-import { getMessages, getPendingOutgoing, openLocalDb, touchChat } from './db'
+import { getMessages, getPendingOutgoing, openLocalDb, preview, refreshChatPreview, touchChat } from './db'
 
 const STATUS_RANK = { pending: 0, failed: 0, sent: 1, delivered: 2, read: 3 }
+
+/** A small snapshot of the message being replied to, shown as a quote above the reply. */
+function replySnapshot(m) {
+  if (!m || m.type === 'system' || m.type === 'deleted') return undefined
+  return { id: m.id, dir: m.dir, text: preview(m).slice(0, 200) }
+}
+
+/** Turns a message into a "This message was deleted" placeholder, dropping its content. */
+function tombstone(m) {
+  return { id: m.id, peerId: m.peerId, dir: m.dir, type: 'deleted', text: '', ts: m.ts, status: m.status, read: m.read }
+}
 
 export class ChatClient extends EventTarget {
   constructor(me) {
@@ -29,6 +40,7 @@ export class ChatClient extends EventTarget {
     this._flushing = null
     this._lastTypingSent = 0
     this._downloads = new Set()
+    this.wallpaperVersion = 0 // bumps when a wallpaper changes, so screens reload it
   }
 
   // ---------- lifecycle ----------
@@ -163,6 +175,32 @@ export class ChatClient extends EventTarget {
     this._emit('contacts')
   }
 
+  /**
+   * "Deletes" a contact from this phone: removes the chat and hides them from the list.
+   * (Contacts come from the server's allow-list, so they can't be removed for real.)
+   * They come back automatically when they send a new message.
+   */
+  async deleteContact(peerId) {
+    await this.deleteChat(peerId)
+    const c = this.contacts.get(peerId)
+    if (!c) return
+    c.hidden = true
+    await this.db.put('contacts', c)
+    await this.db.delete('wallpapers', peerId)
+    this.wallpaperVersion++
+    // Drop any queued "delete for everyone" requests to them – the chat is gone anyway.
+    for (const op of await this.db.getAll('outbox')) if (op.peerId === peerId) await this.db.delete('outbox', op.oid)
+    this._emit('contacts')
+  }
+
+  async _unhide(peerId) {
+    const c = this.contacts.get(peerId)
+    if (!c?.hidden) return
+    c.hidden = false
+    await this.db.put('contacts', c)
+    this._emit('contacts')
+  }
+
   async setVerified(peerId, verified) {
     const c = this.contacts.get(peerId)
     if (!c) return
@@ -225,11 +263,20 @@ export class ChatClient extends EventTarget {
 
         if (env.kind === 'rcpt' && body.t === 'rcpt') {
           await this._applyReceipt(env.from, body.ids || [], body.s)
+        } else if (env.kind === 'ctl' && body.t === 'del') {
+          await this._applyRemoteDelete(env.from, body.ids || [])
+        } else if (env.kind === 'ctl' && body.t === 'edit') {
+          await this._applyRemoteEdit(env.from, body.id, body.text)
+        } else if (env.kind === 'ctl' && body.t === 'react') {
+          await this._applyRemoteReaction(env.from, body.id, body.e)
         } else if (env.kind === 'msg' && (body.t === 'text' || body.t === 'file')) {
           const isNew = await this._storeIncoming(env, body)
           if (!delivered.has(env.from)) delivered.set(env.from, [])
           delivered.get(env.from).push(body.id)
-          if (isNew) this._notifyLocal(env.from, body)
+          if (isNew) {
+            await this._unhide(env.from) // a deleted contact comes back when they write again
+            this._notifyLocal(env.from, body)
+          }
         }
       } catch (e) {
         console.warn('Could not decrypt envelope', e)
@@ -262,6 +309,11 @@ export class ChatClient extends EventTarget {
       ts: Math.min(Number(body.ts) || Date.now(), Date.now()),
       status: 'received',
       read: false,
+      forwarded: body.fwd === true || undefined,
+    }
+    if (body.reply && typeof body.reply === 'object') {
+      // "mine" is from the sender's point of view: their own message is an incoming one for us.
+      msg.reply = { id: String(body.reply.id).slice(0, 64), dir: body.reply.mine ? 'in' : 'out', text: String(body.reply.text || '').slice(0, 200) }
     }
     if (body.t === 'file' && body.file) {
       const f = body.file
@@ -306,6 +358,7 @@ export class ChatClient extends EventTarget {
       const res = await api(`/api/attachments/${msg.file.aid}`, { raw: true })
       const encrypted = await res.arrayBuffer()
       const plain = await decryptFile(encrypted, msg.file.key, msg.file.iv)
+      if ((await this.db.get('messages', messageId))?.type !== 'file') return // deleted meanwhile
       await this.db.put('files', new Blob([plain], { type: msg.file.mime }), msg.id)
       msg.file = { ...msg.file, local: true, key: undefined, iv: undefined }
       await this.db.put('messages', msg)
@@ -326,17 +379,30 @@ export class ChatClient extends EventTarget {
 
   // ---------- sending ----------
 
-  async sendText(peerId, text) {
+  /** opts: { replyTo?: message, forwarded?: boolean } */
+  async sendText(peerId, text, { replyTo, forwarded } = {}) {
     text = text.trim()
     if (!text) return
-    const msg = { id: crypto.randomUUID(), peerId, dir: 'out', type: 'text', text: text.slice(0, 10_000), ts: Date.now(), status: 'pending' }
+    const msg = {
+      id: crypto.randomUUID(),
+      peerId,
+      dir: 'out',
+      type: 'text',
+      text: text.slice(0, 10_000),
+      ts: Date.now(),
+      status: 'pending',
+      reply: replySnapshot(replyTo),
+      forwarded: forwarded || undefined,
+    }
     await this.db.put('messages', msg)
     await touchChat(this.db, msg)
+    await this._unhide(peerId)
     this._emit('messages')
     this.flushOutbox()
   }
 
-  async sendFile(peerId, file, caption = '', maxBytes = 5 * 1024 * 1024) {
+  async sendFile(peerId, file, caption = '', maxBytes = 5 * 1024 * 1024, { replyTo, forwarded } = {}) {
+    maxBytes ||= 5 * 1024 * 1024
     if (file.size > maxBytes) throw new Error(`File is too large (max ${Math.round(maxBytes / 1024 / 1024)} MB).`)
     const id = crypto.randomUUID()
     await this.db.put('files', file, id)
@@ -349,9 +415,12 @@ export class ChatClient extends EventTarget {
       file: { name: file.name, mime: file.type || 'application/octet-stream', size: file.size, local: true },
       ts: Date.now(),
       status: 'pending',
+      reply: replySnapshot(replyTo),
+      forwarded: forwarded || undefined,
     }
     await this.db.put('messages', msg)
     await touchChat(this.db, msg)
+    await this._unhide(peerId)
     this._emit('messages')
     this.flushOutbox()
   }
@@ -384,6 +453,8 @@ export class ChatClient extends EventTarget {
       if (!key) continue // contact hasn't finished setting up yet – keep it queued
       try {
         const body = { t: m.type, id: m.id, ts: m.ts, text: m.text }
+        if (m.reply) body.reply = { id: m.reply.id, mine: m.reply.dir === 'out', text: m.reply.text }
+        if (m.forwarded) body.fwd = true
         if (m.type === 'file') {
           const blob = await this.db.get('files', m.id)
           if (!blob) throw new Error('File missing')
@@ -402,6 +473,21 @@ export class ChatClient extends EventTarget {
         console.warn('Send failed', e)
         if (this.connection?.state !== 'Connected' || e.status === 429) return // retry later
         await this._setStatus(m.id, 'failed')
+      }
+    }
+
+    // Control messages ("delete for everyone"). They stay queued until the server accepts them.
+    for (const op of await this.db.getAll('outbox')) {
+      if (this.connection?.state !== 'Connected') return
+      const key = await this._sharedKey(op.peerId)
+      if (!key) continue
+      try {
+        const payload = await encryptJson(key, op.body, `${this.me.id}>${op.peerId}`)
+        await this.connection.invoke('Send', { to: op.peerId, kind: 'ctl', payload })
+        await this.db.delete('outbox', op.oid)
+      } catch (e) {
+        console.warn('Control message failed', e)
+        if (this.connection?.state !== 'Connected') return
       }
     }
   }
@@ -465,8 +551,8 @@ export class ChatClient extends EventTarget {
 
   // ---------- queries ----------
 
-  getMessages(peerId) {
-    return getMessages(this.db, peerId)
+  getMessages(peerId, limit = 300) {
+    return getMessages(this.db, peerId, limit)
   }
 
   getChats() {
@@ -487,6 +573,195 @@ export class ChatClient extends EventTarget {
     await tx.objectStore('chats').delete(peerId)
     await tx.done
     this._emit('messages')
+  }
+
+  // ---------- deleting messages ----------
+
+  /** Removes messages from this phone only. The other person still has their copy. */
+  async deleteForMe(peerId, ids) {
+    const tx = this.db.transaction(['messages', 'files'], 'readwrite')
+    for (const id of ids) {
+      const m = await tx.objectStore('messages').get(id)
+      if (!m || m.peerId !== peerId) continue
+      await tx.objectStore('messages').delete(id)
+      if (m.type === 'file') await tx.objectStore('files').delete(id)
+    }
+    await tx.done
+    await refreshChatPreview(this.db, peerId)
+    this._emit('messages')
+  }
+
+  /**
+   * Deletes your own messages on both phones. Messages that never left this phone are simply removed;
+   * sent ones become "You deleted this message" here and an encrypted delete request goes to the peer.
+   */
+  async deleteForEveryone(peerId, ids) {
+    const remote = []
+    const tx = this.db.transaction(['messages', 'files'], 'readwrite')
+    for (const id of ids) {
+      const m = await tx.objectStore('messages').get(id)
+      if (!m || m.peerId !== peerId || m.dir !== 'out') continue
+      if (m.type === 'file') await tx.objectStore('files').delete(id)
+      if (m.status === 'pending' || m.status === 'failed') {
+        await tx.objectStore('messages').delete(id)
+      } else {
+        await tx.objectStore('messages').put(tombstone(m))
+        remote.push(id)
+      }
+    }
+    await tx.done
+    if (remote.length) {
+      await this._scrubReplies(peerId, remote)
+      for (let i = 0; i < remote.length; i += 200) {
+        await this._queueControl(peerId, { t: 'del', ids: remote.slice(i, i + 200) }, false)
+      }
+    }
+    await refreshChatPreview(this.db, peerId)
+    this._emit('messages')
+    this.flushOutbox()
+  }
+
+  /** Queues an encrypted control message; it is sent now, or after reconnecting. */
+  async _queueControl(peerId, body, flush = true) {
+    await this.db.add('outbox', { peerId, body })
+    if (flush) this.flushOutbox()
+  }
+
+  // ---------- editing ----------
+
+  /** Changes the text of one of your own messages on both phones. */
+  async editMessage(peerId, id, text) {
+    text = text.trim().slice(0, 10_000)
+    const m = await this.db.get('messages', id)
+    if (!m || m.peerId !== peerId || m.dir !== 'out' || m.type !== 'text' || !text || text === m.text) return
+    m.text = text
+    m.edited = Date.now()
+    await this.db.put('messages', m)
+    await refreshChatPreview(this.db, peerId)
+    this._emit('messages')
+    // Not sent yet: the outbox will simply send the new text.
+    if (m.status !== 'pending' && m.status !== 'failed') await this._queueControl(peerId, { t: 'edit', id, text })
+    else this.flushOutbox()
+  }
+
+  async _applyRemoteEdit(peerId, id, text) {
+    if (typeof text !== 'string' || !text.trim()) return
+    const m = await this.db.get('messages', String(id))
+    if (!m || m.peerId !== peerId || m.dir !== 'in' || m.type !== 'text') return
+    m.text = text.slice(0, 10_000)
+    m.edited = Date.now()
+    await this.db.put('messages', m)
+    await refreshChatPreview(this.db, peerId)
+  }
+
+  // ---------- reactions ----------
+
+  /** Sets (or with null, removes) your emoji reaction on a message. */
+  async react(peerId, id, emoji) {
+    const m = await this.db.get('messages', id)
+    if (!m || m.peerId !== peerId || m.type === 'deleted' || m.type === 'system') return
+    const mine = emoji || undefined
+    if ((m.reactions?.mine || undefined) === mine) return
+    m.reactions = { ...m.reactions, mine }
+    await this.db.put('messages', m)
+    this._emit('messages')
+    await this._queueControl(peerId, { t: 'react', id, e: emoji || '' })
+  }
+
+  async _applyRemoteReaction(peerId, id, emoji) {
+    const m = await this.db.get('messages', String(id))
+    if (!m || m.peerId !== peerId || m.type === 'deleted' || m.type === 'system') return
+    const theirs = typeof emoji === 'string' && emoji ? [...emoji].slice(0, 8).join('') : undefined
+    m.reactions = { ...m.reactions, theirs }
+    await this.db.put('messages', m)
+  }
+
+  // ---------- forwarding ----------
+
+  /** Re-sends messages (text and downloaded files) to another contact, marked "Forwarded". */
+  async forward(toPeerId, messages, maxBytes) {
+    for (const m of [...messages].sort((a, b) => a.ts - b.ts)) {
+      if (m.type === 'text') {
+        await this.sendText(toPeerId, m.text, { forwarded: true })
+      } else if (m.type === 'file' && m.file?.local) {
+        const blob = await this.getFile(m.id)
+        if (!blob) continue
+        const file = new File([blob], m.file.name, { type: m.file.mime })
+        await this.sendFile(toPeerId, file, m.text, maxBytes, { forwarded: true })
+      }
+    }
+    await this._unhide(toPeerId)
+  }
+
+  // ---------- wallpapers (local only) ----------
+
+  /** The chat's own wallpaper, else the default one, else null. */
+  async getWallpaper(peerId) {
+    return (peerId && (await this.db.get('wallpapers', peerId))) || (await this.db.get('wallpapers', 'default')) || null
+  }
+
+  /** scope is 'default' (all chats) or a peer id. */
+  getOwnWallpaper(scope) {
+    return this.db.get('wallpapers', scope)
+  }
+
+  async setWallpaper(scope, { blob, dim }) {
+    const current = await this.db.get('wallpapers', scope)
+    const next = { blob: blob ?? current?.blob, dim: dim ?? current?.dim ?? 0.2 }
+    if (!next.blob) return
+    await this.db.put('wallpapers', next, scope)
+    this.wallpaperVersion++
+    this._emit('wallpaper')
+  }
+
+  async removeWallpaper(scope) {
+    await this.db.delete('wallpapers', scope)
+    this.wallpaperVersion++
+    this._emit('wallpaper')
+  }
+
+  // ---------- search ----------
+
+  /** Finds messages in a chat containing the query. Returns matches oldest-first plus the chat size. */
+  async searchMessages(peerId, query) {
+    const q = query.trim().toLowerCase()
+    const all = await getMessages(this.db, peerId, Infinity)
+    if (!q) return { matches: [], total: all.length }
+    const matches = []
+    all.forEach((m, index) => {
+      const haystack = `${m.text || ''} ${m.type === 'file' ? m.file?.name || '' : ''}`.toLowerCase()
+      if (m.type !== 'deleted' && m.type !== 'system' && haystack.includes(q)) matches.push({ id: m.id, fromEnd: all.length - index })
+    })
+    return { matches, total: all.length }
+  }
+
+  /** The peer deleted some of their messages for everyone. */
+  async _applyRemoteDelete(peerId, ids) {
+    const done = []
+    for (const raw of ids.slice(0, 500)) {
+      const id = String(raw)
+      const m = await this.db.get('messages', id)
+      if (!m || m.peerId !== peerId || m.dir !== 'in' || m.type === 'deleted') continue
+      if (m.file && !m.file.local && m.file.aid) api(`/api/attachments/${m.file.aid}`, { method: 'DELETE' }).catch(() => {})
+      await this.db.delete('files', id)
+      await this.db.put('messages', tombstone(m))
+      done.push(id)
+    }
+    if (done.length) {
+      await this._scrubReplies(peerId, done)
+      await refreshChatPreview(this.db, peerId)
+    }
+  }
+
+  /** Removes the quoted text of deleted messages from replies that quoted them. */
+  async _scrubReplies(peerId, ids) {
+    const gone = new Set(ids)
+    for (const m of await getMessages(this.db, peerId, Infinity)) {
+      if (m.reply && gone.has(m.reply.id) && !m.reply.deleted) {
+        m.reply = { ...m.reply, text: '', deleted: true }
+        await this.db.put('messages', m)
+      }
+    }
   }
 
   // ---------- helpers ----------

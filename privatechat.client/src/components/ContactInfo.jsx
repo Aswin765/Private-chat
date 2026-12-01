@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 import Avatar from './Avatar'
+import WallpaperPicker from './WallpaperPicker'
 import { IconClose, IconLock } from './Icons'
 import { safetyNumber } from '../lib/crypto'
 
@@ -16,6 +17,18 @@ export default function ContactInfo({ client, peerId, onClose, onDeleted }) {
   const deleteChat = async () => {
     if (!confirm(`Delete all messages with ${peer.name} from this phone? This cannot be undone.`)) return
     await client.deleteChat(peerId)
+    onDeleted()
+  }
+
+  const deleteContact = async () => {
+    if (
+      !confirm(
+        `Delete ${peer.name} from your contacts? All messages with them are deleted from this phone. ` +
+          `They will appear again if they send you a new message.`,
+      )
+    )
+      return
+    await client.deleteContact(peerId)
     onDeleted()
   }
 
@@ -61,9 +74,15 @@ export default function ContactInfo({ client, peerId, onClose, onDeleted }) {
           )}
         </section>
 
+        <WallpaperPicker client={client} scope={peerId} wallpaperVersion={client.wallpaperVersion} />
+
         <button className="btn-danger" onClick={deleteChat}>
           Delete chat from this phone
         </button>
+        <button className="btn-danger" onClick={deleteContact}>
+          Delete contact
+        </button>
+        <p className="muted small center">A deleted contact comes back when they send you a new message.</p>
       </div>
     </div>
   )

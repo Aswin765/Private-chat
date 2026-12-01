@@ -41,6 +41,63 @@ export const IconFile = () => (
     <path d="M14 2v6h6" />
   </svg>
 )
+export const IconReply = () => (
+  <svg {...base}>
+    <path d="M9 14 4 9l5-5" />
+    <path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11" />
+  </svg>
+)
+export const IconCopy = () => (
+  <svg {...base}>
+    <rect x="9" y="9" width="12" height="12" rx="2" />
+    <path d="M5 15H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v1" />
+  </svg>
+)
+export const IconTrash = () => (
+  <svg {...base}>
+    <path d="M3 6h18M8 6V4a1 1 0 0 1 1-1h6a1 1 0 0 1 1 1v2M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6" />
+  </svg>
+)
+export const IconBlocked = ({ size = 14 }) => (
+  <svg {...base} width={size} height={size}>
+    <circle cx="12" cy="12" r="9" />
+    <path d="m5.7 5.7 12.6 12.6" />
+  </svg>
+)
+export const IconEdit = () => (
+  <svg {...base}>
+    <path d="M12 20h9" />
+    <path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z" />
+  </svg>
+)
+export const IconForward = ({ size = 24 }) => (
+  <svg {...base} width={size} height={size}>
+    <path d="m15 14 5-5-5-5" />
+    <path d="M20 9H9.5A5.5 5.5 0 0 0 4 14.5 5.5 5.5 0 0 0 9.5 20H13" />
+  </svg>
+)
+export const IconMic = () => (
+  <svg {...base}>
+    <rect x="9" y="2" width="6" height="12" rx="3" />
+    <path d="M5 10a7 7 0 0 0 14 0M12 17v4" />
+  </svg>
+)
+export const IconCheck = () => (
+  <svg {...base}>
+    <path d="M20 6 9 17l-5-5" />
+  </svg>
+)
+export const IconChevron = ({ up = false }) => (
+  <svg {...base}>
+    <path d={up ? 'm18 15-6-6-6 6' : 'm6 9 6 6 6-6'} />
+  </svg>
+)
+export const IconSearchBig = () => (
+  <svg {...base}>
+    <circle cx="11" cy="11" r="7" />
+    <path d="m20 20-3.5-3.5" />
+  </svg>
+)
 export const IconClose = () => (
   <svg {...base}>
     <path d="M18 6 6 18M6 6l12 12" />

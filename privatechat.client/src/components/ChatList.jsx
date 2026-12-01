@@ -29,8 +29,9 @@ export default function ChatList({ client, version, me, activePeer, onOpen, onOp
   const rows = useMemo(() => {
     const byPeer = new Map(chats.map((c) => [c.peerId, c]))
     const q = query.trim().toLowerCase()
-    const contacts = [...client.contacts.values()].filter(
-      (c) => !q || c.name.toLowerCase().includes(q) || c.email.toLowerCase().includes(q),
+    // Deleted (hidden) contacts only show up when searching, so you can still start a chat with them.
+    const contacts = [...client.contacts.values()].filter((c) =>
+      q ? c.name.toLowerCase().includes(q) || c.email.toLowerCase().includes(q) : !c.hidden,
     )
     const withChat = contacts.filter((c) => byPeer.has(c.id)).sort((a, b) => byPeer.get(b.id).lastTs - byPeer.get(a.id).lastTs)
     const without = contacts.filter((c) => !byPeer.has(c.id)).sort((a, b) => a.name.localeCompare(b.name))

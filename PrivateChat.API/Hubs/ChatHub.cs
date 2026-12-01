@@ -51,7 +51,8 @@ public class ChatHub(
     {
         Limit(1);
 
-        if (req.Kind is not ("msg" or "rcpt")) throw new HubException("Invalid kind.");
+        // msg = chat message, rcpt = delivery/read receipt, ctl = control (e.g. "delete for everyone").
+        if (req.Kind is not ("msg" or "rcpt" or "ctl")) throw new HubException("Invalid kind.");
         if (string.IsNullOrEmpty(req.Payload) || req.Payload.Length > chat.Value.MaxPayloadChars)
             throw new HubException("Invalid payload size.");
         if (req.To == Me) throw new HubException("Cannot send to yourself.");

@@ -1,9 +1,10 @@
 import { useEffect, useState } from 'react'
 import Avatar from './Avatar'
+import WallpaperPicker from './WallpaperPicker'
 import { IconClose } from './Icons'
 import { disablePush, enablePush, getPushSubscription, pushSupported } from '../lib/push'
 
-export default function Menu({ me, config, onClose, onLogout }) {
+export default function Menu({ client, me, config, onClose, onLogout }) {
   const [pushOn, setPushOn] = useState(false)
   const [busy, setBusy] = useState(false)
   const [msg, setMsg] = useState('')
@@ -57,6 +58,8 @@ export default function Menu({ me, config, onClose, onLogout }) {
           </button>
         </div>
         {msg && <p className="small menu-msg">{msg}</p>}
+
+        <WallpaperPicker client={client} scope="default" wallpaperVersion={client.wallpaperVersion} />
 
         <div className="menu-item">
           <div>

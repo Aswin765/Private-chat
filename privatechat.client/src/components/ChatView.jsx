@@ -1,117 +1,142 @@
-import { Fragment, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import Avatar from './Avatar'
-import { IconAttach, IconBack, IconFile, IconLock, IconSend, Ticks } from './Icons'
-import { formatDay, formatLastSeen, formatSize, formatTime } from '../lib/format'
+import {
+  IconBack,
+  IconChevron,
+  IconClose,
+  IconCopy,
+  IconEdit,
+  IconForward,
+  IconLock,
+  IconReply,
+  IconSearchBig,
+  IconTrash,
+} from './Icons'
+import MessageItem from './chat/MessageItem'
+import Composer from './chat/Composer'
+import { DeleteDialog, ForwardDialog } from './chat/Dialogs'
+import { formatDay, formatLastSeen } from '../lib/format'
+import { useWallpaperUrl, wallpaperStyle } from '../lib/wallpaper'
 
-function FileContent({ client, msg }) {
-  const [url, setUrl] = useState(null)
-  const { file } = msg
-  const isImage = file.mime?.startsWith('image/')
+const PAGE = 300
+const REACTIONS = ['👍', '❤️', '😂', '😮', '😢', '🙏']
 
-  useEffect(() => {
-    if (!file.local) return
-    let objectUrl
-    let alive = true
-    client.getFile(msg.id).then((blob) => {
-      if (blob && alive) {
-        objectUrl = URL.createObjectURL(blob)
-        setUrl(objectUrl)
-      }
-    })
-    return () => {
-      alive = false
-      if (objectUrl) URL.revokeObjectURL(objectUrl)
-    }
-  }, [client, msg.id, file.local])
-
-  if (!file.local) {
-    return (
-      <div className="file-box">
-        <IconFile />
-        <span className="file-meta">
-          <span className="file-name">{file.name}</span>
-          <span className="muted">
-            {file.missing ? 'File expired on server' : `Decrypting… ${formatSize(file.size)}`}
-          </span>
-        </span>
-        {!file.missing && (
-          <button className="btn-link" onClick={() => client.downloadFile(msg.id)}>
-            Retry
-          </button>
-        )}
-      </div>
-    )
-  }
-
-  if (isImage && url) {
-    return (
-      <a href={url} target="_blank" rel="noreferrer" className="img-link">
-        <img src={url} alt={file.name} className="msg-image" />
-      </a>
-    )
-  }
-
-  return (
-    <a className="file-box" href={url || undefined} download={file.name}>
-      <IconFile />
-      <span className="file-meta">
-        <span className="file-name">{file.name}</span>
-        <span className="muted">{formatSize(file.size)}</span>
-      </span>
-    </a>
-  )
-}
-
-function Message({ client, msg }) {
-  if (msg.type === 'system') {
-    return (
-      <div className="sys-msg">
-        <span>{msg.text}</span>
-      </div>
-    )
-  }
-  const out = msg.dir === 'out'
-  return (
-    <div className={`msg-row ${out ? 'out' : 'in'}`}>
-      <div className={`bubble ${out ? 'bubble-out' : 'bubble-in'} ${msg.type === 'file' ? 'bubble-file' : ''}`}>
-        {msg.type === 'file' && <FileContent client={client} msg={msg} />}
-        {msg.text && <span className="msg-text">{msg.text}</span>}
-        <span className="msg-meta">
-          {formatTime(msg.ts)}
-          {out && <Ticks status={msg.status} />}
-        </span>
-        {out && msg.status === 'failed' && (
-          <button className="btn-link retry" onClick={() => client.retry(msg.id)}>
-            Not sent – tap to retry
-          </button>
-        )}
-      </div>
-    </div>
-  )
-}
-
-export default function ChatView({ client, version, peerId, onBack, onInfo, maxBytes }) {
+export default function ChatView({ client, version, peerId, onBack, onInfo, onOpenChat, maxBytes }) {
   const peer = client.contacts.get(peerId)
+  const [limit, setLimit] = useState(PAGE)
   const [messages, setMessages] = useState([])
-  const [text, setText] = useState('')
   const [error, setError] = useState('')
+  const [toast, setToast] = useState('')
+  const [selectedIds, setSelectedIds] = useState(() => new Set())
+  const [replyTo, setReplyTo] = useState(null)
+  const [editing, setEditing] = useState(null)
+  const [confirmDelete, setConfirmDelete] = useState(false)
+  const [forwarding, setForwarding] = useState(false)
+  const [flashId, setFlashId] = useState(null)
+  const [atBottom, setAtBottom] = useState(true)
+  const [newCount, setNewCount] = useState(0)
+  const [dragging, setDragging] = useState(false)
+  const [search, setSearch] = useState(null) // null = closed, else { query, matches: [ids], index }
   const scrollRef = useRef(null)
   const stickToBottom = useRef(true)
-  const fileRef = useRef(null)
+  const keepScrollFromBottom = useRef(null) // set before loading older messages, so the view doesn't jump
+  const pendingJump = useRef(null)
+  const lastSeenId = useRef(null)
   const inputRef = useRef(null)
+  const wallpaper = useWallpaperUrl(() => client.getWallpaper(peerId), `${peerId}:${client.wallpaperVersion}`)
 
   useEffect(() => {
     let alive = true
-    client.getMessages(peerId).then((m) => alive && setMessages(m))
+    client.getMessages(peerId, limit).then((m) => alive && setMessages(m))
     return () => {
       alive = false
     }
-  }, [client, peerId, version])
+  }, [client, peerId, version, limit])
+
+  const byId = useMemo(() => new Map(messages.map((m) => [m.id, m])), [messages])
+
+  const flash = (id) => {
+    const el = document.getElementById(`m-${id}`)
+    if (!el) return false
+    el.scrollIntoView({ behavior: 'smooth', block: 'center' })
+    setFlashId(null)
+    requestAnimationFrame(() => setFlashId(id))
+    return true
+  }
 
   useLayoutEffect(() => {
     const el = scrollRef.current
-    if (el && stickToBottom.current) el.scrollTop = el.scrollHeight
+    if (!el) return
+    if (keepScrollFromBottom.current !== null) {
+      el.scrollTop = el.scrollHeight - keepScrollFromBottom.current
+      keepScrollFromBottom.current = null
+    } else if (stickToBottom.current) {
+      el.scrollTop = el.scrollHeight
+    }
+    if (pendingJump.current && byId.has(pendingJump.current)) {
+      const id = pendingJump.current
+      pendingJump.current = null
+      flash(id)
+    }
+  }, [messages, byId])
+
+  // Count new incoming messages that arrive while scrolled up.
+  useEffect(() => {
+    const last = messages.at(-1)
+    const prev = lastSeenId.current
+    lastSeenId.current = last?.id ?? null
+    if (!last || !prev || last.id === prev || stickToBottom.current) return
+    const from = messages.findIndex((m) => m.id === prev)
+    if (from === -1) return
+    const incoming = messages.slice(from + 1).filter((m) => m.dir === 'in').length
+    if (incoming) setNewCount((n) => n + incoming)
   }, [messages])
+
+  // Only keep selections that still exist (a message may have been deleted remotely meanwhile).
+  const selected = useMemo(() => messages.filter((m) => selectedIds.has(m.id)), [messages, selectedIds])
+  const selecting = selected.length > 0
+  const liveReplyTo = replyTo && byId.get(replyTo.id)?.type !== 'deleted' ? replyTo : null
+  const liveEditing = editing && byId.get(editing.id)?.type === 'text' ? editing : null
+
+  const clearSelection = () => setSelectedIds(new Set())
+
+  useEffect(() => {
+    const onKey = (e) => {
+      if (e.key !== 'Escape') return
+      if (forwarding) setForwarding(false)
+      else if (confirmDelete) setConfirmDelete(false)
+      else if (selecting) setSelectedIds(new Set())
+      else if (editing) setEditing(null)
+      else if (replyTo) setReplyTo(null)
+      else if (search) setSearch(null)
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [forwarding, confirmDelete, selecting, editing, replyTo, search])
+
+  useEffect(() => {
+    if (!toast) return
+    const t = setTimeout(() => setToast(''), 2200)
+    return () => clearTimeout(t)
+  }, [toast])
+
+  // In-chat search (debounced). Matches are listed oldest-first; we start at the newest.
+  const searchQuery = search?.query ?? ''
+  useEffect(() => {
+    if (!searchQuery.trim()) return
+    let alive = true
+    const t = setTimeout(async () => {
+      const { matches } = await client.searchMessages(peerId, searchQuery)
+      if (!alive) return
+      setSearch((s) => s && { ...s, matches: matches.map((m) => m.id), index: matches.length - 1 })
+      if (matches.length) jumpTo(matches.at(-1).id)
+    }, 250)
+    return () => {
+      alive = false
+      clearTimeout(t)
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [client, peerId, searchQuery])
 
   if (!peer) return <div className="chat-empty">Contact not found.</div>
 
@@ -121,31 +146,226 @@ export default function ChatView({ client, version, peerId, onBack, onInfo, maxB
       ? 'online'
       : formatLastSeen(peer.lastSeenAt)
 
-  const send = async () => {
-    if (!text.trim()) return
-    const value = text
-    setText('')
-    stickToBottom.current = true
-    await client.sendText(peerId, value)
+  // ---------- navigation ----------
+
+  /** Scrolls to a message, loading older history first if it isn't on screen yet. */
+  async function jumpTo(id) {
+    if (flash(id)) return
+    const all = await client.getMessages(peerId, Infinity)
+    const index = all.findIndex((m) => m.id === id)
+    if (index === -1) {
+      setToast('The original message is no longer on this phone')
+      return
+    }
+    stickToBottom.current = false
+    pendingJump.current = id
+    setLimit((l) => Math.max(l, all.length - index + 20))
+  }
+
+  const scrollToBottom = () => {
+    const el = scrollRef.current
+    if (el) el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' })
+    setNewCount(0)
+  }
+
+  const loadOlder = () => {
+    const el = scrollRef.current
+    if (el) keepScrollFromBottom.current = el.scrollHeight - el.scrollTop
+    setLimit((l) => l + PAGE)
+  }
+
+  const moveSearch = (delta) => {
+    if (!search?.matches?.length) return
+    const index = (search.index + delta + search.matches.length) % search.matches.length
+    setSearch({ ...search, index })
+    jumpTo(search.matches[index])
+  }
+
+  // ---------- selection actions ----------
+
+  const select = (msg) => setSelectedIds((s) => (s.has(msg.id) ? s : new Set(s).add(msg.id)))
+  const toggle = (msg) =>
+    setSelectedIds((s) => {
+      const next = new Set(s)
+      if (!next.delete(msg.id)) next.add(msg.id)
+      return next
+    })
+
+  const single = selected.length === 1 ? selected[0] : null
+  const canReply = single && single.type !== 'deleted'
+  const canEdit = single && single.dir === 'out' && single.type === 'text'
+  const copyable = selected.filter((m) => m.type !== 'deleted' && m.text)
+  const forwardable = selected.every((m) => m.type === 'text' || (m.type === 'file' && m.file?.local))
+  const canDeleteForEveryone = selected.every((m) => m.dir === 'out' && m.type !== 'deleted')
+
+  const startReply = (msg) => {
+    if (msg.type === 'deleted' || msg.type === 'system') return
+    setEditing(null)
+    setReplyTo(msg)
+    clearSelection()
     inputRef.current?.focus()
   }
 
-  const onFile = async (e) => {
-    const file = e.target.files?.[0]
-    e.target.value = ''
-    if (!file) return
-    setError('')
+  const startEdit = () => {
+    setReplyTo(null)
+    setEditing(single)
+    clearSelection()
+  }
+
+  const copy = async () => {
     try {
-      stickToBottom.current = true
-      await client.sendFile(peerId, file, text, maxBytes)
-      setText('')
-    } catch (err) {
-      setError(err.message)
+      await navigator.clipboard.writeText(copyable.map((m) => m.text).join('\n'))
+      setToast(copyable.length === 1 ? 'Message copied' : `${copyable.length} messages copied`)
+    } catch {
+      setToast('Could not copy')
+    }
+    clearSelection()
+  }
+
+  const react = async (emoji) => {
+    const msg = single
+    clearSelection()
+    await client.react(peerId, msg.id, msg.reactions?.mine === emoji ? null : emoji)
+  }
+
+  const doDelete = async (forEveryone) => {
+    const ids = selected.map((m) => m.id)
+    setConfirmDelete(false)
+    clearSelection()
+    if (replyTo && ids.includes(replyTo.id)) setReplyTo(null)
+    if (editing && ids.includes(editing.id)) setEditing(null)
+    if (forEveryone) await client.deleteForEveryone(peerId, ids)
+    else await client.deleteForMe(peerId, ids)
+  }
+
+  const doForward = async (toPeerId) => {
+    const msgs = selected
+    setForwarding(false)
+    clearSelection()
+    try {
+      await client.forward(toPeerId, msgs, maxBytes)
+      if (toPeerId !== peerId) onOpenChat(toPeerId)
+      else setToast('Forwarded')
+    } catch (e) {
+      setError(e.message)
     }
   }
 
-  return (
-    <section className="chat">
+  // ---------- sending files (picker, paste, drag & drop, voice) ----------
+
+  const sendFiles = async (files, caption = '') => {
+    setError('')
+    stickToBottom.current = true
+    const problems = []
+    for (const [i, file] of files.entries()) {
+      try {
+        await client.sendFile(peerId, file, i === 0 ? caption : '', maxBytes, { replyTo: i === 0 ? liveReplyTo : undefined })
+      } catch (e) {
+        problems.push(`${file.name}: ${e.message}`)
+      }
+    }
+    setReplyTo(null)
+    if (problems.length) setError(problems.join(' '))
+    return problems.length < files.length
+  }
+
+  const hasFiles = (e) => [...(e.dataTransfer?.types || [])].includes('Files')
+  const dropHandlers = {
+    onDragEnter: (e) => {
+      if (!hasFiles(e)) return
+      e.preventDefault()
+      setDragging(true)
+    },
+    onDragOver: (e) => {
+      if (!hasFiles(e)) return
+      e.preventDefault()
+      e.dataTransfer.dropEffect = 'copy'
+    },
+    onDragLeave: (e) => {
+      if (!e.currentTarget.contains(e.relatedTarget)) setDragging(false)
+    },
+    onDrop: (e) => {
+      if (!hasFiles(e)) return
+      e.preventDefault()
+      setDragging(false)
+      const files = [...e.dataTransfer.files]
+      if (files.length) sendFiles(files)
+    },
+  }
+
+  // ---------- render ----------
+
+  let header
+  if (selecting) {
+    header = (
+      <header className="bar select-bar">
+        <button className="icon-btn" onClick={clearSelection} aria-label="Cancel selection">
+          <IconClose />
+        </button>
+        <strong className="select-count" aria-live="polite">
+          {selected.length}
+        </strong>
+        {canReply && (
+          <button className="icon-btn" onClick={() => startReply(single)} aria-label="Reply" title="Reply">
+            <IconReply />
+          </button>
+        )}
+        {canEdit && (
+          <button className="icon-btn" onClick={startEdit} aria-label="Edit" title="Edit">
+            <IconEdit />
+          </button>
+        )}
+        {copyable.length > 0 && (
+          <button className="icon-btn" onClick={copy} aria-label="Copy" title="Copy">
+            <IconCopy />
+          </button>
+        )}
+        {forwardable && (
+          <button className="icon-btn" onClick={() => setForwarding(true)} aria-label="Forward" title="Forward">
+            <IconForward />
+          </button>
+        )}
+        <button className="icon-btn" onClick={() => setConfirmDelete(true)} aria-label="Delete" title="Delete">
+          <IconTrash />
+        </button>
+      </header>
+    )
+  } else if (search) {
+    const count = search.matches?.length ?? 0
+    header = (
+      <header className="bar search-bar">
+        <button className="icon-btn" onClick={() => setSearch(null)} aria-label="Close search">
+          <IconBack />
+        </button>
+        <input
+          autoFocus
+          className="search-input"
+          placeholder="Search this chat"
+          aria-label="Search this chat"
+          value={search.query}
+          onChange={(e) => setSearch({ query: e.target.value, matches: null, index: 0 })}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter') {
+              e.preventDefault()
+              moveSearch(e.shiftKey ? 1 : -1)
+            }
+          }}
+        />
+        {search.query.trim() && search.matches && (
+          <span className="search-count muted small" aria-live="polite">
+            {count ? `${search.index + 1} of ${count}` : 'No results'}
+          </span>
+        )}
+        <button className="icon-btn" onClick={() => moveSearch(-1)} disabled={!count} aria-label="Older match">
+          <IconChevron up />
+        </button>
+        <button className="icon-btn" onClick={() => moveSearch(1)} disabled={!count} aria-label="Newer match">
+          <IconChevron />
+        </button>
+      </header>
+    )
+  } else {
+    header = (
       <header className="bar">
         <button className="icon-btn back-btn" onClick={onBack} aria-label="Back">
           <IconBack />
@@ -157,24 +377,56 @@ export default function ChatView({ client, version, peerId, onBack, onInfo, maxB
             <span className={`peer-status ${status === 'typing…' ? 'typing-text' : ''}`}>{status}</span>
           </span>
         </button>
+        <button className="icon-btn" onClick={() => setSearch({ query: '', matches: null, index: 0 })} aria-label="Search this chat">
+          <IconSearchBig />
+        </button>
       </header>
+    )
+  }
+
+  const highlight = search?.query.trim() || ''
+  const currentMatch = search?.matches?.[search.index]
+
+  return (
+    <section className={`chat ${selecting ? 'is-selecting' : ''}`} {...dropHandlers}>
+      {header}
+
+      {single && single.type !== 'deleted' && (
+        <div className="reaction-bar" role="toolbar" aria-label="React">
+          {REACTIONS.map((e) => (
+            <button key={e} className={single.reactions?.mine === e ? 'active' : ''} onClick={() => react(e)} aria-label={`React ${e}`}>
+              {e}
+            </button>
+          ))}
+        </div>
+      )}
 
       <div
-        className="messages"
+        className={`messages ${wallpaper ? 'has-wallpaper' : ''}`}
+        style={wallpaperStyle(wallpaper)}
         ref={scrollRef}
         onScroll={(e) => {
           const el = e.currentTarget
-          stickToBottom.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80
+          const near = el.scrollHeight - el.scrollTop - el.clientHeight < 80
+          stickToBottom.current = near
+          if (near !== atBottom) setAtBottom(near)
+          if (near && newCount) setNewCount(0)
         }}
       >
-        <div className="e2e-note">
-          <IconLock /> Messages and files are end-to-end encrypted. Only you and {peer.name} can read them.
-          {peer.keyChanged && (
-            <button className="btn-link" onClick={onInfo}>
-              Security code changed – verify
-            </button>
-          )}
-        </div>
+        {messages.length >= limit ? (
+          <button className="load-older" onClick={loadOlder}>
+            Load older messages
+          </button>
+        ) : (
+          <div className="e2e-note">
+            <IconLock /> Messages and files are end-to-end encrypted. Only you and {peer.name} can read them.
+            {peer.keyChanged && (
+              <button className="btn-link" onClick={onInfo}>
+                Security code changed – verify
+              </button>
+            )}
+          </div>
+        )}
         {!peer.publicKey && (
           <div className="sys-msg">
             <span>{peer.name} hasn’t finished setting up PrivateChat. Your messages will be sent automatically once they open the app.</span>
@@ -191,11 +443,44 @@ export default function ChatView({ client, version, peerId, onBack, onInfo, maxB
                   <span>{day}</span>
                 </div>
               )}
-              <Message client={client} msg={m} />
+              <MessageItem
+                client={client}
+                msg={m}
+                original={m.reply ? byId.get(m.reply.id) : undefined}
+                peerName={peer.name}
+                selected={selectedIds.has(m.id)}
+                selecting={selecting}
+                flash={flashId === m.id || currentMatch === m.id}
+                highlight={highlight}
+                onSelect={select}
+                onToggle={toggle}
+                onJump={jumpTo}
+                onReply={startReply}
+                onReactionClick={(msg) => msg.reactions?.mine && client.react(peerId, msg.id, null)}
+              />
             </Fragment>
           )
         })}
       </div>
+
+      {!atBottom && (
+        <button className="to-bottom" onClick={scrollToBottom} aria-label="Scroll to latest messages">
+          <IconChevron />
+          {newCount > 0 && <span className="badge">{newCount}</span>}
+        </button>
+      )}
+
+      {dragging && (
+        <div className="drop-overlay" aria-hidden>
+          Drop files to send to {peer.name}
+        </div>
+      )}
+
+      {toast && (
+        <div className="toast" role="status">
+          {toast}
+        </div>
+      )}
 
       {error && (
         <div className="composer-error" role="alert">
@@ -206,33 +491,36 @@ export default function ChatView({ client, version, peerId, onBack, onInfo, maxB
         </div>
       )}
 
-      <footer className="composer">
-        <button className="icon-btn" onClick={() => fileRef.current?.click()} aria-label="Attach file">
-          <IconAttach />
-        </button>
-        <input ref={fileRef} type="file" hidden onChange={onFile} />
-        <textarea
-          ref={inputRef}
-          rows={1}
-          value={text}
-          placeholder="Message"
-          aria-label="Message"
-          maxLength={10000}
-          onChange={(e) => {
-            setText(e.target.value)
-            client.sendTyping(peerId)
-          }}
-          onKeyDown={(e) => {
-            if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing && window.matchMedia('(pointer: fine)').matches) {
-              e.preventDefault()
-              send()
-            }
-          }}
+      <Composer
+        client={client}
+        peerId={peerId}
+        peerName={peer.name}
+        replyTo={liveReplyTo}
+        editing={liveEditing}
+        inputRef={inputRef}
+        onCancelReply={() => setReplyTo(null)}
+        onCancelEdit={() => setEditing(null)}
+        onDoneEdit={() => setEditing(null)}
+        onSent={() => {
+          stickToBottom.current = true
+          setReplyTo(null)
+        }}
+        onFiles={sendFiles}
+        onError={setError}
+      />
+
+      {confirmDelete && selecting && (
+        <DeleteDialog
+          count={selected.length}
+          canDeleteForEveryone={canDeleteForEveryone}
+          onForEveryone={() => doDelete(true)}
+          onForMe={() => doDelete(false)}
+          onCancel={() => setConfirmDelete(false)}
         />
-        <button className="send-btn" onClick={send} disabled={!text.trim()} aria-label="Send">
-          <IconSend />
-        </button>
-      </footer>
+      )}
+      {forwarding && selecting && (
+        <ForwardDialog client={client} count={selected.length} onForward={doForward} onCancel={() => setForwarding(false)} />
+      )}
     </section>
   )
 }
