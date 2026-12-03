@@ -30,7 +30,7 @@ const api = spawn('dotnet', [resolve(project, 'bin/Debug/net10.0/PrivateChat.API
     ConnectionStrings__Default: ' ',
     Jwt__Key: 'e2e-test-key-0123456789-abcdefghijklmnopqrstuvwxyz',
     Auth__GoogleClientId: 'e2e-not-used.apps.googleusercontent.com',
-    Auth__AllowedEmails: 'alice@e2e.test,bob@e2e.test',
+    Auth__AllowedEmails: 'alice@e2e.test,bob@e2e.test,carol@e2e.test',
     Cors__AllowedOrigins: 'http://localhost:5173',
   },
 })

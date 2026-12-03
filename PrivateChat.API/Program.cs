@@ -112,6 +112,8 @@ builder.Services.AddSingleton<PushService>();
 builder.Services.AddSingleton<HubRateLimiter>();
 builder.Services.AddSingleton<IUserIdProvider, SubUserIdProvider>();
 builder.Services.AddScoped<TokenService>();
+builder.Services.AddSingleton(new PasskeyRelyingParty(origins, config["Auth:PasskeyRpId"]));
+builder.Services.AddSingleton<PasskeyChallengeStore>();
 builder.Services.AddHostedService<CleanupService>();
 
 builder.Services.AddSignalR(o =>
@@ -136,7 +138,9 @@ var app = builder.Build();
 // Create tables on first start (no migrations needed for this small schema).
 using (var scope = app.Services.CreateScope())
 {
-    await scope.ServiceProvider.GetRequiredService<AppDbContext>().Database.EnsureCreatedAsync();
+    var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+    await db.Database.EnsureCreatedAsync();
+    await SchemaUpgrade.EnsureAddedTablesAsync(db); // tables added after the first deploy (e.g. Passkeys)
 }
 
 app.UseForwardedHeaders();
@@ -163,6 +167,7 @@ app.UseRateLimiter();
 
 app.MapGet("/health", () => Results.Ok(new { status = "ok" }));
 app.MapAuthEndpoints();
+app.MapPasskeyEndpoints();
 app.MapUserEndpoints();
 app.MapAttachmentEndpoints();
 app.MapPushEndpoints();

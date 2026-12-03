@@ -18,9 +18,10 @@ public static class PushEndpoints
     public static void MapPushEndpoints(this WebApplication app)
     {
         // Public, non-secret settings the React app needs at runtime.
-        app.MapGet("/api/config", (IOptions<AuthOptions> auth, IOptions<PushOptions> push, IOptions<ChatOptions> chat) =>
+        app.MapGet("/api/config", (IOptions<AuthOptions> auth, IOptions<PushOptions> push, IOptions<ChatOptions> chat,
+                PasskeyRelyingParty passkeys) =>
             new ClientConfig(auth.Value.GoogleClientId, push.Value.Enabled ? push.Value.VapidPublicKey : null,
-                chat.Value.MaxAttachmentBytes))
+                chat.Value.MaxAttachmentBytes, passkeys.Fido2 is not null))
             .RequireRateLimiting("auth");
 
         var g = app.MapGroup("/api/push").RequireAuthorization().RequireRateLimiting("api");

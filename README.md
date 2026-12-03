@@ -13,6 +13,7 @@ A private, end-to-end encrypted chat app (WhatsApp-style) for a small group of a
 | Layer | What protects you |
 |---|---|
 | Sign-in | Google Sign-In. The server verifies Google's signed ID token and only lets in emails on `Auth:AllowedEmails`. |
+| Fingerprint / face | Optional sign-in with the phone's fingerprint, face (Face ID, Touch ID, Windows Hello) using WebAuthn passkeys. Set up once after a Google sign-in. The biometric check happens on the device; the server only stores a public key and verifies a signed one-time challenge. The allow-list still applies. |
 | Sessions | 15-minute access tokens (JWT) + one-time refresh tokens (rotated on every use, stored hashed; reuse of an old one logs the account out everywhere). |
 | Messages | End-to-end encrypted in the browser: ECDH P-256 → HKDF → AES-256-GCM. The private key is non-extractable and never leaves the phone. The server only sees ciphertext. |
 | Files | Encrypted on the phone with a random AES-256 key that travels inside the encrypted message. Max 5 MB. Deleted from the server once downloaded. |
@@ -26,6 +27,7 @@ A private, end-to-end encrypted chat app (WhatsApp-style) for a small group of a
 - Clearing browser data / uninstalling the PWA deletes chat history on that phone.
 - Keys are static per device (no "forward secrecy" like the Signal protocol).
 - Render's free plan sleeps after 15 minutes idle; the first request then takes ~30–60 s. Messages typed meanwhile are queued and sent automatically.
+- Fingerprint / face sign-in can't be forced to be biometric-only: if the biometric fails, the phone may offer its own PIN / password instead (that's how passkeys work on every platform).
 
 ---
 
@@ -128,6 +130,11 @@ To add or remove people later, just edit `Auth__AllowedEmails` on Render. Remove
 - **iPhone (Safari, iOS 16.4+):** Share → *Add to Home Screen*, then open it from the Home Screen
   (required for notifications on iPhone).
 - Then in the app: menu ⋮ → turn on **Notifications**.
+- Optional: menu ⋮ → **Fingerprint & face sign-in → Set up**. Next time, sign in with a touch or a glance instead of Google.
+
+**Fingerprint / face sign-in** works on the website address in `Cors__AllowedOrigins` (the first one is the passkey
+domain). If the site later moves to another domain, set `Auth__PasskeyRpId` to the old domain or everyone sets it up
+again. Existing databases get the new `Passkeys` table automatically on the next API start.
 
 ## 8. Audio/video calls and live location
 
@@ -155,7 +162,8 @@ Get free TURN credentials (e.g. metered.ca "Open Relay", or any TURN provider / 
 
 `tests/e2e` runs two people (Alice and Bob) in two browser sessions against a local API and the dev server:
 messages, replies, reactions, edits, deletes, location requests, live location, voice/video calls, files,
-voice notes, forwarding, search, wallpaper and contacts. Camera, microphone and GPS are simulated.
+voice notes, forwarding, search, wallpaper, contacts and fingerprint / face sign-in. Camera, microphone, GPS
+and the fingerprint / face sensor (a virtual WebAuthn authenticator) are simulated.
 
 ```powershell
 cd tests/e2e
@@ -173,15 +181,16 @@ even if `DATABASE_URL` is in your user-secrets.
 PrivateChat.API/
   Program.cs                 startup: DB, JWT auth, CORS, rate limits, SignalR, security headers
   Hubs/ChatHub.cs            real-time relay (Send / Pending / Ack / Typing / presence)
-  Endpoints/                 auth (Google → JWT), users & public keys, encrypted attachments, push
+  Endpoints/                 auth (Google or fingerprint / face passkey → JWT), users & public keys, encrypted attachments, push
   Services/                  token rotation, allow-list, push sender, cleanup job, presence
-  Data/                      EF Core entities (Users, Envelopes, Attachments, RefreshTokens, PushSubscriptions)
+  Data/                      EF Core entities (Users, Envelopes, Attachments, RefreshTokens, PushSubscriptions, Passkeys)
   Dockerfile
 privatechat.client/
   src/lib/crypto.js          end-to-end encryption (Web Crypto)
   src/lib/chat.js            chat engine: connection, outbox, receipts, files, key pinning
   src/lib/db.js              on-phone IndexedDB storage
   src/lib/api.js             REST + session/refresh handling
+  src/lib/passkey.js         fingerprint / face sign-in (WebAuthn passkeys)
   src/components/            Login, ChatList, ChatView, ContactInfo, Menu
   public/sw.js               service worker (offline shell + push notifications)
 render.yaml                  Render blueprint

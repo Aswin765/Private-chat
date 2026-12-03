@@ -69,6 +69,24 @@ export async function loginWithGoogle(credential) {
   return session
 }
 
+/** Unauthenticated JSON POST (used by the passkey sign-in steps). */
+export async function postPublic(path, body) {
+  const res = await fetch(`${API_URL}${path}`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body ?? {}),
+  })
+  if (!res.ok) throw new ApiError(res.status, await readError(res))
+  return res.json()
+}
+
+/** Finishes a fingerprint / face sign-in: the server verifies the signed challenge and returns a session. */
+export async function loginWithPasskey(flowId, credential) {
+  const session = fromAuthResponse(await postPublic('/api/auth/passkeys/login', { flowId, credential }))
+  setSession(session)
+  return session
+}
+
 let refreshing = null
 
 async function refresh() {

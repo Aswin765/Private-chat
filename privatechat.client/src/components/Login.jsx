@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { loginWithGoogle } from '../lib/api'
+import { biometricLabel, hasPasskeyHint, passkeysAvailable, signInWithPasskey } from '../lib/passkey'
 
 const GSI_SRC = 'https://accounts.google.com/gsi/client'
 
@@ -23,8 +24,36 @@ export default function Login({ config, configError, onRetry }) {
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
 
+  const [canPasskey, setCanPasskey] = useState(false)
+
   const clientId = config?.googleClientId
   const misconfigured = clientId && clientId.startsWith('PASTE-')
+
+  useEffect(() => {
+    if (!config?.passkeysEnabled) return
+    let cancelled = false
+    passkeysAvailable().then((ok) => !cancelled && setCanPasskey(ok))
+    return () => {
+      cancelled = true
+    }
+  }, [config?.passkeysEnabled])
+
+  const passkeySignIn = async () => {
+    setBusy(true)
+    setError('')
+    try {
+      await signInWithPasskey()
+    } catch (e) {
+      setError(e.message)
+      setBusy(false)
+    }
+  }
+
+  const passkeyButton = canPasskey && (
+    <button className={hasPasskeyHint() ? 'btn-primary passkey-btn' : 'btn-secondary passkey-btn'} onClick={passkeySignIn} disabled={busy}>
+      <span aria-hidden="true">🔐</span> Sign in with {biometricLabel()}
+    </button>
+  )
 
   useEffect(() => {
     if (!clientId || misconfigured) return
@@ -90,7 +119,13 @@ export default function Login({ config, configError, onRetry }) {
           </div>
         ) : (
           <>
+            {/* Devices that already have a passkey get the biometric button first. */}
+            {hasPasskeyHint() && passkeyButton}
             <div ref={buttonRef} className="google-btn" aria-busy={busy} />
+            {!hasPasskeyHint() && passkeyButton}
+            {canPasskey && !hasPasskeyHint() && (
+              <p className="muted small">First time on this device? Sign in with Google, then turn on {biometricLabel()} in Settings.</p>
+            )}
             {busy && <p className="muted">Signing in…</p>}
             {error && <div className="login-error">{error}</div>}
           </>

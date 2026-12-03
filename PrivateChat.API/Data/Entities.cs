@@ -59,6 +59,33 @@ public class RefreshToken
     public DateTime? RevokedAt { get; set; }
 }
 
+/// <summary>
+/// A WebAuthn passkey on one of the user's devices (fingerprint, face or device PIN unlocks it).
+/// Only the PUBLIC key is stored: biometrics never leave the device and the server never sees them.
+/// </summary>
+public class Passkey
+{
+    public Guid Id { get; set; } = Guid.NewGuid();
+    public Guid UserId { get; set; }
+
+    /// <summary>The authenticator's credential id, base64url.</summary>
+    public required string CredentialId { get; set; }
+
+    /// <summary>COSE-encoded public key used to verify sign-in signatures.</summary>
+    public required byte[] PublicKey { get; set; }
+
+    public long SignCount { get; set; }
+
+    /// <summary>Label shown in settings, e.g. "Chrome on Android".</summary>
+    public string Name { get; set; } = "";
+
+    /// <summary>Comma separated transports reported by the authenticator (e.g. "internal,hybrid").</summary>
+    public string? Transports { get; set; }
+
+    public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
+    public DateTime? LastUsedAt { get; set; }
+}
+
 /// <summary>A browser Web Push subscription for notifications while the app is closed.</summary>
 public class PushSubscriptionEntity
 {

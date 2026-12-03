@@ -8,6 +8,13 @@ public class AuthOptions
     /// <summary>Comma / semicolon separated list of Gmail addresses allowed to sign in.</summary>
     public string AllowedEmails { get; set; } = "";
 
+    /// <summary>
+    /// WebAuthn relying-party id for fingerprint / face sign-in (passkeys): the domain of the
+    /// WEBSITE (e.g. privatechat-xyz.netlify.app), not of this API. Defaults to the host of the
+    /// first Cors:AllowedOrigins entry. Changing it later invalidates every registered passkey.
+    /// </summary>
+    public string PasskeyRpId { get; set; } = "";
+
     public int AccessTokenMinutes { get; set; } = 15;
     public int RefreshTokenDays { get; set; } = 30;
 }
