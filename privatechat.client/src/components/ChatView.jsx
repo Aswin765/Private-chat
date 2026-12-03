@@ -10,11 +10,17 @@ import {
   IconLock,
   IconReply,
   IconSearchBig,
+  IconPhone,
+  IconPin,
+  IconVideo,
   IconTrash,
 } from './Icons'
 import MessageItem from './chat/MessageItem'
 import Composer from './chat/Composer'
 import { DeleteDialog, ForwardDialog } from './chat/Dialogs'
+import LocationSheet from './chat/LocationSheet'
+import LocationView from './chat/LocationView'
+import { isLiveNow } from '../lib/location'
 import { formatDay, formatLastSeen } from '../lib/format'
 import { useWallpaperUrl, wallpaperStyle } from '../lib/wallpaper'
 
@@ -37,6 +43,8 @@ export default function ChatView({ client, version, peerId, onBack, onInfo, onOp
   const [newCount, setNewCount] = useState(0)
   const [dragging, setDragging] = useState(false)
   const [search, setSearch] = useState(null) // null = closed, else { query, matches: [ids], index }
+  const [locationSheet, setLocationSheet] = useState(false)
+  const [mapFocus, setMapFocus] = useState(null) // null = map closed, '' = open without a specific message
   const scrollRef = useRef(null)
   const stickToBottom = useRef(true)
   const keepScrollFromBottom = useRef(null) // set before loading older messages, so the view doesn't jump
@@ -103,7 +111,10 @@ export default function ChatView({ client, version, peerId, onBack, onInfo, onOp
   useEffect(() => {
     const onKey = (e) => {
       if (e.key !== 'Escape') return
-      if (forwarding) setForwarding(false)
+      if (client.calls.call) return // the call screen is on top
+      if (mapFocus !== null) setMapFocus(null)
+      else if (locationSheet) setLocationSheet(false)
+      else if (forwarding) setForwarding(false)
       else if (confirmDelete) setConfirmDelete(false)
       else if (selecting) setSelectedIds(new Set())
       else if (editing) setEditing(null)
@@ -112,7 +123,7 @@ export default function ChatView({ client, version, peerId, onBack, onInfo, onOp
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [forwarding, confirmDelete, selecting, editing, replyTo, search])
+  }, [client, mapFocus, locationSheet, forwarding, confirmDelete, selecting, editing, replyTo, search])
 
   useEffect(() => {
     if (!toast) return
@@ -192,14 +203,43 @@ export default function ChatView({ client, version, peerId, onBack, onInfo, onOp
     })
 
   const single = selected.length === 1 ? selected[0] : null
-  const canReply = single && single.type !== 'deleted'
+  const canReply = single && !['deleted', 'call', 'locreq'].includes(single.type)
   const canEdit = single && single.dir === 'out' && single.type === 'text'
   const copyable = selected.filter((m) => m.type !== 'deleted' && m.text)
   const forwardable = selected.every((m) => m.type === 'text' || (m.type === 'file' && m.file?.local))
-  const canDeleteForEveryone = selected.every((m) => m.dir === 'out' && m.type !== 'deleted')
+  // Call history only exists on this phone, so it can only be deleted "for me".
+  const canDeleteForEveryone = selected.every((m) => m.dir === 'out' && m.type !== 'deleted' && m.type !== 'call')
+
+  const startCall = async (video) => {
+    setError('')
+    try {
+      await client.calls.start(peerId, video)
+    } catch (e) {
+      setError(e.message)
+    }
+  }
+
+  /** Asks the contact for their location (they approve it, unless they allow you in their contact info). */
+  const askLocation = async () => {
+    setError('')
+    try {
+      if (await client.location.waitingRequest(peerId)) {
+        setToast(`Already asked – waiting for ${peer.name}`)
+        return
+      }
+      stickToBottom.current = true
+      await client.location.request(peerId)
+      setToast(`Asked ${peer.name} for their location`)
+    } catch (e) {
+      setError(e.message)
+    }
+  }
+
+  const myLiveShares = client.location.sharingWith(peerId)
+  const theirLive = messages.filter((m) => m.type === 'location' && m.dir === 'in' && isLiveNow(m.loc)).at(-1)
 
   const startReply = (msg) => {
-    if (msg.type === 'deleted' || msg.type === 'system') return
+    if (['deleted', 'system', 'call', 'locreq'].includes(msg.type)) return
     setEditing(null)
     setReplyTo(msg)
     clearSelection()
@@ -377,6 +417,12 @@ export default function ChatView({ client, version, peerId, onBack, onInfo, onOp
             <span className={`peer-status ${status === 'typing…' ? 'typing-text' : ''}`}>{status}</span>
           </span>
         </button>
+        <button className="icon-btn" onClick={() => startCall(true)} disabled={!peer.publicKey} aria-label="Video call" title="Video call">
+          <IconVideo />
+        </button>
+        <button className="icon-btn" onClick={() => startCall(false)} disabled={!peer.publicKey} aria-label="Voice call" title="Voice call">
+          <IconPhone />
+        </button>
         <button className="icon-btn" onClick={() => setSearch({ query: '', matches: null, index: 0 })} aria-label="Search this chat">
           <IconSearchBig />
         </button>
@@ -457,6 +503,9 @@ export default function ChatView({ client, version, peerId, onBack, onInfo, onOp
                 onJump={jumpTo}
                 onReply={startReply}
                 onReactionClick={(msg) => msg.reactions?.mine && client.react(peerId, msg.id, null)}
+                onOpenLocation={(id) => setMapFocus(id)}
+                onCall={startCall}
+                onRespondLocation={(id, choice) => client.location.respond(id, choice)}
               />
             </Fragment>
           )
@@ -468,6 +517,27 @@ export default function ChatView({ client, version, peerId, onBack, onInfo, onOp
           <IconChevron />
           {newCount > 0 && <span className="badge">{newCount}</span>}
         </button>
+      )}
+
+      {(myLiveShares.length > 0 || theirLive) && !selecting && (
+        <div className="live-bar" role="status">
+          <IconPin size={16} />
+          <span className="live-bar-text">
+            {myLiveShares.length > 0 && theirLive
+              ? `You and ${peer.name} are sharing live location`
+              : myLiveShares.length > 0
+                ? 'You are sharing your live location'
+                : `${peer.name} is sharing live location`}
+          </span>
+          <button className="btn-link" onClick={() => setMapFocus('')}>
+            View
+          </button>
+          {myLiveShares.length > 0 && (
+            <button className="btn-link danger-text" onClick={() => myLiveShares.forEach((id) => client.location.stop(id))}>
+              Stop
+            </button>
+          )}
+        </div>
       )}
 
       {dragging && (
@@ -506,6 +576,7 @@ export default function ChatView({ client, version, peerId, onBack, onInfo, onOp
           setReplyTo(null)
         }}
         onFiles={sendFiles}
+        onLocation={() => setLocationSheet(true)}
         onError={setError}
       />
 
@@ -516,6 +587,36 @@ export default function ChatView({ client, version, peerId, onBack, onInfo, onOp
           onForEveryone={() => doDelete(true)}
           onForMe={() => doDelete(false)}
           onCancel={() => setConfirmDelete(false)}
+        />
+      )}
+      {locationSheet && (
+        <LocationSheet
+          client={client}
+          peerId={peerId}
+          peerName={peer.name}
+          onDone={() => {
+            setLocationSheet(false)
+            stickToBottom.current = true
+          }}
+          onCancel={() => setLocationSheet(false)}
+          onAsk={() => {
+            setLocationSheet(false)
+            askLocation()
+          }}
+        />
+      )}
+      {mapFocus !== null && (
+        <LocationView
+          client={client}
+          peerId={peerId}
+          focusId={mapFocus}
+          version={version}
+          onClose={() => setMapFocus(null)}
+          onShare={() => {
+            setMapFocus(null)
+            setLocationSheet(true)
+          }}
+          onAsk={askLocation}
         />
       )}
       {forwarding && selecting && (

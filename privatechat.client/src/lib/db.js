@@ -56,6 +56,31 @@ export async function touchChat(db, msg, { incrementUnread = false } = {}) {
   await tx.done
 }
 
+/** "Missed voice call", "Video call · 3:12", ... */
+export function callLabel(msg) {
+  const c = msg.call || {}
+  const kind = c.video ? 'video call' : 'voice call'
+  const icon = c.video ? '🎥 ' : '📞 '
+  const secs = Math.round((c.duration || 0) / 1000)
+  const dur = `${Math.floor(secs / 60)}:${String(secs % 60).padStart(2, '0')}`
+  switch (c.result) {
+    case 'completed':
+      return `${icon}${kind[0].toUpperCase()}${kind.slice(1)} · ${dur}`
+    case 'missed':
+      return `${icon}Missed ${kind}`
+    case 'declined':
+      return msg.dir === 'in' ? `${icon}Declined ${kind}` : `${icon}${kind[0].toUpperCase()}${kind.slice(1)} declined`
+    case 'busy':
+      return `${icon}Busy – ${kind} not answered`
+    case 'no-answer':
+      return `${icon}No answer`
+    case 'cancelled':
+      return `${icon}Cancelled ${kind}`
+    default:
+      return `${icon}${kind[0].toUpperCase()}${kind.slice(1)} failed`
+  }
+}
+
 /** Recomputes a chat's last-message preview, e.g. after messages were deleted. */
 export async function refreshChatPreview(db, peerId) {
   const [last] = await getMessages(db, peerId, 1)
@@ -71,6 +96,9 @@ export async function refreshChatPreview(db, peerId) {
 
 export function preview(msg) {
   if (msg.type === 'deleted') return msg.dir === 'out' ? '🚫 You deleted this message' : '🚫 This message was deleted'
+  if (msg.type === 'location') return msg.loc?.live ? '📍 Live location' : '📍 Location'
+  if (msg.type === 'call') return callLabel(msg)
+  if (msg.type === 'locreq') return msg.dir === 'out' ? '📍 You asked for their location' : '📍 Asked for your location'
   if (msg.type === 'file' && msg.file?.mime?.startsWith('audio/')) return '🎤 ' + (msg.text || 'Voice message')
   if (msg.type === 'file') return (msg.file?.mime?.startsWith('image/') ? '📷 ' : '📎 ') + (msg.text || msg.file?.name || 'File')
   if (msg.type === 'system') return msg.text

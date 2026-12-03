@@ -5,6 +5,7 @@ import ChatList from './components/ChatList'
 import ChatView from './components/ChatView'
 import ContactInfo from './components/ContactInfo'
 import Menu from './components/Menu'
+import CallScreen from './components/CallScreen'
 import { IconLock } from './components/Icons'
 import { getConfig, getSession, logout, onSessionChange } from './lib/api'
 import { ChatClient } from './lib/chat'
@@ -181,6 +182,7 @@ function ChatApp({ me, config }) {
           }}
         />
       )}
+      <CallScreen client={client} />
       {showMenu && <Menu client={client} me={me} config={config} onClose={() => setShowMenu(false)} onLogout={doLogout} />}
     </div>
   )

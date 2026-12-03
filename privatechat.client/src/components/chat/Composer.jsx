@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { IconAttach, IconCheck, IconClose, IconEdit, IconMic, IconSend, IconTrash } from '../Icons'
+import { IconAttach, IconCheck, IconClose, IconEdit, IconMic, IconPin, IconSend, IconTrash } from '../Icons'
 import { Quote } from './MessageItem'
 
 const MAX_RECORDING_MS = 5 * 60 * 1000
@@ -97,6 +97,7 @@ export default function Composer({
   onSent,
   onFiles,
   onError,
+  onLocation,
 }) {
   const [text, setText] = useState('')
   const [draftBeforeEdit, setDraftBeforeEdit] = useState(null) // the unsent draft, kept aside while editing
@@ -197,6 +198,9 @@ export default function Composer({
               <IconAttach />
             </button>
             <input ref={fileRef} type="file" multiple hidden onChange={pickFiles} />
+            <button className="icon-btn" onClick={onLocation} aria-label="Share location">
+              <IconPin />
+            </button>
           </>
         )}
         <textarea

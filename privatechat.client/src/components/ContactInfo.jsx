@@ -74,6 +74,25 @@ export default function ContactInfo({ client, peerId, onClose, onDeleted }) {
           )}
         </section>
 
+        <div className="menu-item">
+          <div>
+            <strong>Let {peer.name} see my location when they ask</strong>
+            <p className="muted small">
+              {peer.allowLocation
+                ? `Your phone shares your current location automatically when ${peer.name} asks, and notes it in this chat. Only while PrivateChat is open.`
+                : `Off: you approve each request from ${peer.name} yourself.`}
+            </p>
+          </div>
+          <button
+            className={`switch ${peer.allowLocation ? 'on' : ''}`}
+            onClick={() => client.setAllowLocation(peerId, !peer.allowLocation)}
+            aria-pressed={!!peer.allowLocation}
+            aria-label={`Let ${peer.name} see my location when they ask`}
+          >
+            <span />
+          </button>
+        </div>
+
         <WallpaperPicker client={client} scope={peerId} wallpaperVersion={client.wallpaperVersion} />
 
         <button className="btn-danger" onClick={deleteChat}>

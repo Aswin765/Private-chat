@@ -11,6 +11,7 @@ namespace PrivateChat.API.Hubs;
 
 public record SendRequest(Guid To, string Kind, string Payload);
 public record SendResult(Guid Id, DateTime CreatedAt);
+public record SignalRequest(Guid To, string Payload, bool Ring);
 public record EnvelopeDto(Guid Id, Guid From, string Kind, string Payload, DateTime CreatedAt);
 
 /// <summary>
@@ -93,6 +94,31 @@ public class ChatHub(
         if (ids.Length == 0) return;
         if (ids.Length > 500) throw new HubException("Too many ids.");
         await db.Envelopes.Where(e => e.RecipientId == Me && ids.Contains(e.Id)).ExecuteDeleteAsync();
+    }
+
+    /// <summary>
+    /// Live relay for call set-up and live-location updates. The payload is end-to-end encrypted and is
+    /// NEVER stored: if the recipient is offline it is dropped. Returns whether the recipient is online.
+    /// With Ring = true (a call offer) an offline recipient gets an "Incoming call" push notification.
+    /// </summary>
+    public async Task<bool> Signal(SignalRequest req)
+    {
+        Limit(1);
+        if (req.To == Me) throw new HubException("Cannot signal yourself.");
+        if (string.IsNullOrEmpty(req.Payload) || req.Payload.Length > 32 * 1024) throw new HubException("Invalid payload size.");
+
+        var online = presence.IsOnline(req.To);
+        if (online)
+        {
+            await Clients.User(req.To.ToString()).SendAsync("signal", Me, req.Payload);
+        }
+        else if (req.Ring)
+        {
+            var caller = await db.Users.AsNoTracking().Where(u => u.Id == Me).Select(u => u.Name).FirstOrDefaultAsync();
+            if (caller is not null && await db.Users.AnyAsync(u => u.Id == req.To))
+                push.NotifyIncomingCall(req.To, Me, caller);
+        }
+        return online;
     }
 
     public async Task Typing(Guid to)

@@ -11,6 +11,8 @@ import {
   normalizeJwk,
 } from './crypto'
 import { getMessages, getPendingOutgoing, openLocalDb, preview, refreshChatPreview, touchChat } from './db'
+import { CallManager } from './call'
+import { LiveLocation, sanitizeLocation } from './location'
 
 const STATUS_RANK = { pending: 0, failed: 0, sent: 1, delivered: 2, read: 3 }
 
@@ -49,6 +51,9 @@ export class ChatClient extends EventTarget {
     this.db = await openLocalDb(this.me.id)
     await this._ensureIdentity()
     for (const c of await this.db.getAll('contacts')) this.contacts.set(c.id, c)
+    this.calls = new CallManager(this)
+    this.location = new LiveLocation(this)
+    await this.location.resume() // keep sharing live location after a reload, if still within its time
   }
 
   async start() {
@@ -59,6 +64,7 @@ export class ChatClient extends EventTarget {
       .build()
 
     this.connection.on('envelope', (env) => this._processEnvelopes([env]))
+    this.connection.on('signal', (from, payload) => this._onSignal(from, payload))
     this.connection.on('presence', (userId, isOnline, at) => {
       if (isOnline) this.online.add(userId)
       else {
@@ -101,6 +107,8 @@ export class ChatClient extends EventTarget {
 
   async stop() {
     clearTimeout(this._retryTimer)
+    this.calls?.dispose()
+    this.location?.pause()
     window.removeEventListener('online', this._onOnline)
     if (this.connection) {
       this.connection.onclose(() => {})
@@ -141,8 +149,16 @@ export class ChatClient extends EventTarget {
   async _ensureIdentity() {
     let identity = await this.db.get('identity', 'self')
     if (!identity) {
-      identity = await generateIdentity()
-      await this.db.put('identity', identity, 'self')
+      const fresh = await generateIdentity()
+      try {
+        // add() (not put) fails if another tab / app instance created a key meanwhile –
+        // then everyone uses that one, so the phone and the server never end up with different keys.
+        await this.db.add('identity', fresh, 'self')
+        identity = fresh
+      } catch {
+        identity = await this.db.get('identity', 'self')
+        if (!identity) throw new Error('Could not set up encryption on this device.')
+      }
     }
     this.identity = identity
     if (!this.me.publicKey || normalizeJwk(this.me.publicKey) !== identity.publicJwk) {
@@ -197,6 +213,15 @@ export class ChatClient extends EventTarget {
     const c = this.contacts.get(peerId)
     if (!c?.hidden) return
     c.hidden = false
+    await this.db.put('contacts', c)
+    this._emit('contacts')
+  }
+
+  /** Lets this contact see your location whenever they ask, without asking you each time. */
+  async setAllowLocation(peerId, allow) {
+    const c = this.contacts.get(peerId)
+    if (!c) return
+    c.allowLocation = !!allow
     await this.db.put('contacts', c)
     this._emit('contacts')
   }
@@ -269,13 +294,19 @@ export class ChatClient extends EventTarget {
           await this._applyRemoteEdit(env.from, body.id, body.text)
         } else if (env.kind === 'ctl' && body.t === 'react') {
           await this._applyRemoteReaction(env.from, body.id, body.e)
-        } else if (env.kind === 'msg' && (body.t === 'text' || body.t === 'file')) {
+        } else if (env.kind === 'ctl' && body.t === 'locstop') {
+          await this.location?.applyRemoteStop(env.from, body.id)
+        } else if (env.kind === 'ctl' && body.t === 'locdecline') {
+          await this.location?.applyDecline(env.from, body.id, body.r)
+        } else if (env.kind === 'msg' && ['text', 'file', 'location', 'locreq'].includes(body.t)) {
           const isNew = await this._storeIncoming(env, body)
           if (!delivered.has(env.from)) delivered.set(env.from, [])
           delivered.get(env.from).push(body.id)
           if (isNew) {
             await this._unhide(env.from) // a deleted contact comes back when they write again
-            this._notifyLocal(env.from, body)
+            // A location request is answered by the location manager (asks you, or shares if you allow it).
+            if (body.t === 'locreq') this.location?.onRequest(env.from, String(body.id).slice(0, 64))
+            else this._notifyLocal(env.from, body)
           }
         }
       } catch (e) {
@@ -314,6 +345,20 @@ export class ChatClient extends EventTarget {
     if (body.reply && typeof body.reply === 'object') {
       // "mine" is from the sender's point of view: their own message is an incoming one for us.
       msg.reply = { id: String(body.reply.id).slice(0, 64), dir: body.reply.mine ? 'in' : 'out', text: String(body.reply.text || '').slice(0, 200) }
+    }
+    if (body.t === 'location') {
+      const loc = sanitizeLocation(body.loc, msg.ts)
+      if (!loc) return false
+      msg.loc = loc
+      // Sent in answer to our "ask for location" request?
+      if (typeof body.req === 'string') {
+        msg.answerTo = body.req.slice(0, 64)
+        await this.location?.applyAnswered(env.from, msg.answerTo)
+      }
+    }
+    if (body.t === 'locreq') {
+      msg.text = ''
+      msg.req = { state: 'pending' }
     }
     if (body.t === 'file' && body.file) {
       const f = body.file
@@ -455,6 +500,8 @@ export class ChatClient extends EventTarget {
         const body = { t: m.type, id: m.id, ts: m.ts, text: m.text }
         if (m.reply) body.reply = { id: m.reply.id, mine: m.reply.dir === 'out', text: m.reply.text }
         if (m.forwarded) body.fwd = true
+        if (m.type === 'location') body.loc = m.loc
+        if (m.type === 'location' && m.answerTo) body.req = m.answerTo
         if (m.type === 'file') {
           const blob = await this.db.get('files', m.id)
           if (!blob) throw new Error('File missing')
@@ -575,10 +622,58 @@ export class ChatClient extends EventTarget {
     this._emit('messages')
   }
 
+  // ---------- live signals (calls, live location) ----------
+
+  /**
+   * Sends an end-to-end encrypted signal through the server's live relay. It is never stored:
+   * returns true if the peer is online right now, false otherwise.
+   */
+  async sendSignal(peerId, body, { ring = false } = {}) {
+    if (this.connection?.state !== 'Connected') throw new Error('You are offline.')
+    const key = await this._sharedKey(peerId)
+    if (!key) throw new Error('This contact hasn’t finished setting up PrivateChat yet.')
+    const payload = await encryptJson(key, body, `${this.me.id}>${peerId}`)
+    return this.connection.invoke('Signal', { to: peerId, payload, ring })
+  }
+
+  async _onSignal(from, payload) {
+    try {
+      if (!this.contacts.has(from)) await this.loadContacts()
+      const body = await this._decryptFrom({ from, payload })
+      if (body.t === 'loc') await this.location?.applyRemoteUpdate(from, body)
+      else this.calls?.onSignal(from, body)
+    } catch (e) {
+      console.warn('Could not read signal', e)
+    }
+  }
+
+  /** Adds a call to the chat history (only on this phone). */
+  async addCallLog(peerId, { dir, video, result, duration = 0, ts = Date.now() }) {
+    const missed = dir === 'in' && result === 'missed'
+    const msg = { id: crypto.randomUUID(), peerId, dir, type: 'call', text: '', ts, status: 'received', read: !missed, call: { video, result, duration } }
+    await this.db.put('messages', msg)
+    const isActive = this.activePeer === peerId && document.visibilityState === 'visible'
+    await touchChat(this.db, msg, { incrementUnread: missed && !isActive })
+    if (dir === 'in') await this._unhide(peerId) // a deleted contact comes back when they call
+    this._emit('messages')
+  }
+
+  /** Stores and sends a location message (used by the live-location manager). */
+  async sendLocationMessage(peerId, loc, { reqId } = {}) {
+    const msg = { id: crypto.randomUUID(), peerId, dir: 'out', type: 'location', text: '', ts: Date.now(), status: 'pending', loc, answerTo: reqId }
+    await this.db.put('messages', msg)
+    await touchChat(this.db, msg)
+    await this._unhide(peerId)
+    this._emit('messages')
+    this.flushOutbox()
+    return msg
+  }
+
   // ---------- deleting messages ----------
 
   /** Removes messages from this phone only. The other person still has their copy. */
   async deleteForMe(peerId, ids) {
+    for (const id of ids) await this.location?.stop(id) // deleting a live share stops it
     const tx = this.db.transaction(['messages', 'files'], 'readwrite')
     for (const id of ids) {
       const m = await tx.objectStore('messages').get(id)
@@ -596,6 +691,7 @@ export class ChatClient extends EventTarget {
    * sent ones become "You deleted this message" here and an encrypted delete request goes to the peer.
    */
   async deleteForEveryone(peerId, ids) {
+    for (const id of ids) await this.location?.stop(id)
     const remote = []
     const tx = this.db.transaction(['messages', 'files'], 'readwrite')
     for (const id of ids) {
@@ -778,7 +874,8 @@ export class ChatClient extends EventTarget {
     if (typeof Notification === 'undefined' || Notification.permission !== 'granted') return
     const reg = await navigator.serviceWorker?.getRegistration()
     const name = this.contacts.get(peerId)?.name || 'PrivateChat'
-    const text = body.t === 'file' ? '📎 Attachment' : body.text
+    const text =
+      body.t === 'file' ? '📎 Attachment' : body.t === 'location' ? '📍 Location' : body.t === 'locreq' ? '📍 Wants to see your location' : body.text
     reg?.showNotification(name, { body: text?.slice(0, 120), tag: peerId, icon: '/icons/icon-192.png', data: { peerId } })
   }
 

@@ -98,6 +98,45 @@ export const IconSearchBig = () => (
     <path d="m20 20-3.5-3.5" />
   </svg>
 )
+export const IconPhone = ({ size = 24 }) => (
+  <svg {...base} width={size} height={size}>
+    <path d="M22 16.9v3a2 2 0 0 1-2.2 2 19.8 19.8 0 0 1-8.6-3.1 19.5 19.5 0 0 1-6-6A19.8 19.8 0 0 1 2.1 4.2 2 2 0 0 1 4.1 2h3a2 2 0 0 1 2 1.7c.1.9.4 1.8.7 2.7a2 2 0 0 1-.5 2.1L8 9.8a16 16 0 0 0 6 6l1.3-1.3a2 2 0 0 1 2.1-.4c.9.3 1.8.6 2.7.7a2 2 0 0 1 1.7 2z" />
+  </svg>
+)
+export const IconVideo = ({ size = 24 }) => (
+  <svg {...base} width={size} height={size}>
+    <path d="m23 7-7 5 7 5z" />
+    <rect x="1" y="5" width="15" height="14" rx="2" />
+  </svg>
+)
+export const IconVideoOff = () => (
+  <svg {...base}>
+    <path d="M16 16v1a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2h2m5.7 0H14a2 2 0 0 1 2 2v3.3l1 1L23 7v10M1 1l22 22" />
+  </svg>
+)
+export const IconMicOff = () => (
+  <svg {...base}>
+    <path d="m1 1 22 22M9 9v3a3 3 0 0 0 5.1 2.1M15 9.3V5a3 3 0 0 0-5.9-.6" />
+    <path d="M17 16.9A7 7 0 0 1 5 12v-2m14 0v2c0 .8-.1 1.5-.4 2.2M12 19v3" />
+  </svg>
+)
+export const IconSwitchCamera = () => (
+  <svg {...base}>
+    <path d="M20 7h-3l-2-3H9L7 7H4a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2z" />
+    <path d="M9 13a3 3 0 0 1 5.2-2M15 13a3 3 0 0 1-5.2 2M14 9v2h-2M10 17v-2h2" />
+  </svg>
+)
+export const IconHangup = () => (
+  <svg {...base} fill="currentColor" stroke="none">
+    <path d="M12 9c-1.6 0-3.2.3-4.6.7v3.1c0 .4-.2.7-.6.9-.9.5-1.8 1-2.5 1.7-.2.2-.4.3-.7.3s-.5-.1-.7-.3L.3 12.9a1 1 0 0 1 0-1.4C3.4 8.6 7.5 7 12 7s8.6 1.6 11.7 4.5a1 1 0 0 1 0 1.4l-2.5 2.5c-.2.2-.4.3-.7.3s-.5-.1-.7-.3c-.8-.7-1.6-1.3-2.5-1.7-.3-.2-.6-.5-.6-.9V9.7C15.2 9.3 13.6 9 12 9z" />
+  </svg>
+)
+export const IconPin = ({ size = 24 }) => (
+  <svg {...base} width={size} height={size}>
+    <path d="M21 10c0 7-9 13-9 13S3 17 3 10a9 9 0 0 1 18 0z" />
+    <circle cx="12" cy="10" r="3" />
+  </svg>
+)
 export const IconClose = () => (
   <svg {...base}>
     <path d="M18 6 6 18M6 6l12 12" />

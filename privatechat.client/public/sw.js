@@ -1,6 +1,6 @@
 /* PrivateChat service worker: offline app shell + push notifications.
    Chat data is NOT cached here – it lives encrypted-in-transit / in IndexedDB only. */
-const CACHE = 'privatechat-shell-v1'
+const CACHE = 'privatechat-shell-v2'
 const SHELL = ['/', '/index.html', '/manifest.webmanifest', '/icons/icon-192.png', '/icons/icon-512.png']
 
 self.addEventListener('install', (event) => {
@@ -65,13 +65,17 @@ self.addEventListener('push', (event) => {
     self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then((clients) => {
       // App already open and visible – it shows the message itself.
       if (clients.some((c) => c.visibilityState === 'visible')) return
+      const isCall = data.kind === 'call'
       return self.registration.showNotification(data.title, {
         body: data.body,
         tag: data.tag || 'privatechat',
         renotify: true,
         icon: '/icons/icon-192.png',
         badge: '/icons/icon-192.png',
-        data: { peerId: data.tag },
+        // A call keeps ringing on screen until tapped; opening the app picks up the call.
+        requireInteraction: isCall,
+        vibrate: isCall ? [400, 200, 400, 200, 400] : undefined,
+        data: { peerId: data.peerId || data.tag },
       })
     }),
   )

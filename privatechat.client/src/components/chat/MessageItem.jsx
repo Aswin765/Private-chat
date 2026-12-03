@@ -1,7 +1,100 @@
 import { useEffect, useRef, useState } from 'react'
-import { IconBlocked, IconFile, IconForward, IconMic, IconReply, Ticks } from '../Icons'
-import { formatSize, formatTime } from '../../lib/format'
-import { preview } from '../../lib/db'
+import { IconBlocked, IconFile, IconForward, IconMic, IconPhone, IconPin, IconReply, IconVideo, Ticks } from '../Icons'
+import { formatAgo, formatSize, formatTime } from '../../lib/format'
+import { callLabel, preview } from '../../lib/db'
+import { isLiveNow } from '../../lib/location'
+
+const REQUEST_TEXT = {
+  out: {
+    waiting: 'Waiting for them to share…',
+    shared: 'They shared their location',
+    declined: 'They declined',
+    unavailable: 'Their location isn’t available right now',
+  },
+  in: {
+    shared: 'You shared your location',
+    auto: 'Shared automatically – you allow this in contact info',
+    declined: 'You declined',
+    unavailable: 'Your location wasn’t available',
+  },
+}
+
+/** "Can I see your location?" – the asker sees the status; the other person answers here. */
+function LocationRequest({ msg, peerName, onRespond }) {
+  const [busy, setBusy] = useState(null)
+  const [error, setError] = useState('')
+  const state = msg.req?.state
+  const incoming = msg.dir === 'in'
+
+  const answer = async (choice) => {
+    setBusy(choice)
+    setError('')
+    try {
+      await onRespond(msg.id, choice)
+    } catch (e) {
+      setError(e.message)
+    } finally {
+      setBusy(null)
+    }
+  }
+
+  return (
+    <div className="loc-request">
+      <span className="loc-request-title">
+        <IconPin size={18} /> {incoming ? `${peerName} wants to see your location` : `You asked for ${peerName}’s location`}
+      </span>
+      {incoming && state === 'pending' ? (
+        <>
+          <span className="loc-request-actions">
+            <button type="button" className="btn-secondary" onClick={() => answer(0)} disabled={busy !== null}>
+              {busy === 0 ? 'Sharing…' : 'Share once'}
+            </button>
+            <button type="button" className="btn-secondary" onClick={() => answer(15 * 60_000)} disabled={busy !== null}>
+              {busy === 15 * 60_000 ? 'Sharing…' : 'Live 15 min'}
+            </button>
+            <button type="button" className="btn-link muted" onClick={() => answer('decline')} disabled={busy !== null}>
+              Decline
+            </button>
+          </span>
+          {error && <span className="loc-request-error">{error}</span>}
+        </>
+      ) : (
+        <span className="muted small">{REQUEST_TEXT[incoming ? 'in' : 'out'][state] || ''}</span>
+      )}
+    </div>
+  )
+}
+
+function LocationContent({ msg, onOpen }) {
+  const { loc } = msg
+  const live = isLiveNow(loc)
+  // Re-render every 20 s so "updated x ago" / "ended" stay current.
+  const [, tick] = useState(0)
+  useEffect(() => {
+    if (!loc.live) return
+    const t = setInterval(() => tick((n) => n + 1), 20_000)
+    return () => clearInterval(t)
+  }, [loc.live])
+
+  let detail
+  if (!loc.live) detail = loc.acc ? `Accurate to ${loc.acc} m` : 'Shared location'
+  else if (live) detail = `Live until ${formatTime(loc.until)} · updated ${formatAgo(loc.at)}`
+  else detail = 'Live location ended'
+
+  return (
+    <button type="button" className={`loc-card ${live ? 'live' : ''}`} onClick={() => onOpen(msg.id)}>
+      <span className="loc-icon">
+        <IconPin />
+        {live && <span className="loc-pulse" aria-hidden />}
+      </span>
+      <span className="file-meta">
+        <span className="file-name">{loc.live ? 'Live location' : 'Location'}</span>
+        <span className="muted">{detail}</span>
+      </span>
+      <span className="btn-link">View</span>
+    </button>
+  )
+}
 
 const LONG_PRESS_MS = 450
 const SWIPE_TRIGGER = 56
@@ -170,6 +263,9 @@ export default function MessageItem({
   onJump,
   onReply,
   onReactionClick,
+  onOpenLocation,
+  onCall,
+  onRespondLocation,
 }) {
   const timer = useRef(0)
   const gesture = useRef(null) // { x, y, mode: null | 'swipe' | 'scroll' }
@@ -270,7 +366,7 @@ export default function MessageItem({
         </span>
       )}
       <div
-        className={`bubble ${out ? 'bubble-out' : 'bubble-in'} ${msg.type === 'file' ? 'bubble-file' : ''}`}
+        className={`bubble ${out ? 'bubble-out' : 'bubble-in'} ${msg.type === 'file' || msg.type === 'location' || msg.type === 'locreq' ? 'bubble-file' : ''}`}
         style={dx ? { transform: `translateX(${dx}px)` } : undefined}
       >
         {msg.forwarded && !deleted && (
@@ -288,6 +384,19 @@ export default function MessageItem({
         ) : (
           <>
             {msg.type === 'file' && <FileContent client={client} msg={msg} />}
+            {msg.type === 'location' && msg.loc && <LocationContent msg={msg} onOpen={onOpenLocation} />}
+            {msg.type === 'locreq' && <LocationRequest msg={msg} peerName={peerName} onRespond={onRespondLocation} />}
+            {msg.type === 'call' && (
+              <button
+                type="button"
+                className={`call-log ${msg.call?.result === 'missed' ? 'missed' : ''}`}
+                onClick={() => onCall(!!msg.call?.video)}
+                title={`Call back (${msg.call?.video ? 'video' : 'voice'})`}
+              >
+                <span className="call-log-icon">{msg.call?.video ? <IconVideo size={18} /> : <IconPhone size={18} />}</span>
+                <span>{callLabel(msg).replace(/^\S+\s/, '')}</span>
+              </button>
+            )}
             {msg.text && (
               <span className="msg-text">
                 <RichText text={msg.text} highlight={highlight} />
@@ -298,7 +407,7 @@ export default function MessageItem({
         <span className="msg-meta">
           {msg.edited && !deleted && <span className="msg-edited">edited</span>}
           {formatTime(msg.ts)}
-          {out && !deleted && <Ticks status={msg.status} />}
+          {out && !deleted && msg.type !== 'call' && <Ticks status={msg.status} />}
         </span>
         {out && !deleted && msg.status === 'failed' && (
           <button className="btn-link retry" onClick={() => client.retry(msg.id)}>

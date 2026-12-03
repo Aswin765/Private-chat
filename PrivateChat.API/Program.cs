@@ -27,6 +27,7 @@ builder.Services.Configure<AuthOptions>(config.GetSection("Auth"));
 builder.Services.Configure<JwtOptions>(config.GetSection("Jwt"));
 builder.Services.Configure<PushOptions>(config.GetSection("Push"));
 builder.Services.Configure<ChatOptions>(config.GetSection("Chat"));
+builder.Services.Configure<RtcOptions>(config.GetSection("Rtc"));
 
 var jwtOptions = config.GetSection("Jwt").Get<JwtOptions>() ?? new JwtOptions();
 if (jwtOptions.Key.Length < 32)
@@ -165,6 +166,7 @@ app.MapAuthEndpoints();
 app.MapUserEndpoints();
 app.MapAttachmentEndpoints();
 app.MapPushEndpoints();
+app.MapRtcEndpoints();
 app.MapHub<ChatHub>("/hubs/chat");
 
 app.Run();

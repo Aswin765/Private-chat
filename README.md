@@ -129,6 +129,44 @@ To add or remove people later, just edit `Auth__AllowedEmails` on Render. Remove
   (required for notifications on iPhone).
 - Then in the app: menu ⋮ → turn on **Notifications**.
 
+## 8. Audio/video calls and live location
+
+Both work out of the box. Calls go phone-to-phone (WebRTC, encrypted with DTLS-SRTP); the call set-up is
+end-to-end encrypted with the chat keys, so the server can't listen in. Location updates are end-to-end
+encrypted and relayed live without being stored.
+
+**Calls on mobile data – add a TURN relay (recommended).** Without one, calls may fail to connect when both
+phones are on mobile networks (carrier NAT). A TURN relay only forwards already-encrypted audio/video.
+Get free TURN credentials (e.g. metered.ca "Open Relay", or any TURN provider / your own coturn) and add on Render:
+
+| Variable | Example |
+|---|---|
+| `Rtc__TurnUrls` | `turn:global.relay.metered.ca:80,turn:global.relay.metered.ca:443?transport=tcp,turns:global.relay.metered.ca:443` |
+| `Rtc__TurnUsername` | from your provider |
+| `Rtc__TurnCredential` | from your provider (secret) |
+
+**Limitations of a web app:**
+- Live location only updates while PrivateChat is open on screen (phones pause GPS for background web apps).
+- Incoming calls ring when the app is open; when it's closed you get an "Incoming call" notification
+  (if notifications are on) and the call rings once you open the app (within ~45 s).
+- Map images come from OpenStreetMap, which therefore sees which map area is being viewed (not who or why).
+
+## 9. End-to-end tests
+
+`tests/e2e` runs two people (Alice and Bob) in two browser sessions against a local API and the dev server:
+messages, replies, reactions, edits, deletes, location requests, live location, voice/video calls, files,
+voice notes, forwarding, search, wallpaper and contacts. Camera, microphone and GPS are simulated.
+
+```powershell
+cd tests/e2e
+npm install
+npx playwright install chromium
+npm test
+```
+
+The test API always uses a throw-away SQLite file in `tests/e2e/.tmp`. It never touches your real database,
+even if `DATABASE_URL` is in your user-secrets.
+
 ## Project layout
 
 ```

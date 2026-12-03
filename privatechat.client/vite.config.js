@@ -22,7 +22,8 @@ function securityHeaders(apiUrl) {
         "style-src 'self' 'unsafe-inline' https://accounts.google.com/gsi/style",
         `connect-src 'self' ${api.origin} ${ws} https://accounts.google.com/gsi/`,
         'frame-src https://accounts.google.com/gsi/',
-        "img-src 'self' blob: data: https://*.googleusercontent.com",
+        // tile.openstreetmap.org: map images for the location view
+        "img-src 'self' blob: data: https://*.googleusercontent.com https://tile.openstreetmap.org",
         "media-src 'self' blob:",
         "worker-src 'self'",
         "manifest-src 'self'",
@@ -37,7 +38,7 @@ function securityHeaders(apiUrl) {
   X-Content-Type-Options: nosniff
   X-Frame-Options: DENY
   Referrer-Policy: no-referrer
-  Permissions-Policy: camera=(), microphone=(self), geolocation=(), payment=()
+  Permissions-Policy: camera=(self), microphone=(self), geolocation=(self), payment=()
   Cross-Origin-Opener-Policy: same-origin-allow-popups
   Strict-Transport-Security: max-age=31536000; includeSubDomains
 

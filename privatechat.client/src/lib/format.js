@@ -27,6 +27,13 @@ export function formatLastSeen(ts) {
   return `last seen ${formatDay(d).toLowerCase()} at ${formatTime(d)}`
 }
 
+export function formatAgo(ts) {
+  const s = Math.max(0, Math.round((Date.now() - ts) / 1000))
+  if (s < 45) return 'just now'
+  if (s < 3600) return `${Math.round(s / 60)} min ago`
+  return `at ${formatTime(ts)}`
+}
+
 export function formatSize(bytes) {
   if (bytes < 1024) return `${bytes} B`
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(0)} KB`

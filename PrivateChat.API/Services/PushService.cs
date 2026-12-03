@@ -47,6 +47,38 @@ public class PushService(IServiceScopeFactory scopes, IOptions<PushOptions> opti
         });
     }
 
+    private readonly ConcurrentDictionary<(Guid, Guid), DateTime> _lastCallPush = new();
+
+    /// <summary>"Incoming call" notification for a recipient whose app is closed. Fire-and-forget; never throws.</summary>
+    public void NotifyIncomingCall(Guid recipientId, Guid callerId, string callerName)
+    {
+        if (!Enabled) return;
+
+        // The caller re-sends the offer every few seconds while ringing – notify once per ring.
+        var now = DateTime.UtcNow;
+        if (_lastCallPush.TryGetValue((recipientId, callerId), out var last) && now - last < TimeSpan.FromSeconds(50)) return;
+        _lastCallPush[(recipientId, callerId)] = now;
+
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                await SendAsync(recipientId, JsonSerializer.Serialize(new
+                {
+                    title = "PrivateChat",
+                    body = $"📞 Incoming call from {callerName}",
+                    tag = $"call-{callerId}",
+                    peerId = callerId.ToString(),
+                    kind = "call",
+                }));
+            }
+            catch (Exception ex)
+            {
+                logger.LogWarning(ex, "Call push notification failed");
+            }
+        });
+    }
+
     private async Task SendAsync(Guid userId, string payload)
     {
         using var scope = scopes.CreateScope();

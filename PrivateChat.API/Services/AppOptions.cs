@@ -30,6 +30,21 @@ public class PushOptions
     public bool Enabled => !string.IsNullOrWhiteSpace(VapidPublicKey) && !string.IsNullOrWhiteSpace(VapidPrivateKey);
 }
 
+/// <summary>
+/// Servers that help two phones find each other for audio/video calls (WebRTC).
+/// STUN is enough on most Wi-Fi; a TURN relay is needed when both phones are behind strict
+/// mobile-carrier NATs. TURN only ever relays already-encrypted call audio/video.
+/// </summary>
+public class RtcOptions
+{
+    /// <summary>Comma separated, e.g. "stun:stun.l.google.com:19302".</summary>
+    public string StunUrls { get; set; } = "stun:stun.l.google.com:19302,stun:stun1.l.google.com:19302";
+    /// <summary>Comma separated, e.g. "turn:relay.example.com:3478,turns:relay.example.com:443?transport=tcp".</summary>
+    public string TurnUrls { get; set; } = "";
+    public string TurnUsername { get; set; } = "";
+    public string TurnCredential { get; set; } = "";
+}
+
 public class ChatOptions
 {
     /// <summary>Undelivered messages / files are deleted after this many days.</summary>
