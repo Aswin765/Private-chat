@@ -35,7 +35,7 @@ if (jwtOptions.Key.Length < 32)
 
 // ---------- Database (Neon Postgres in production, SQLite file for local development) ----------
 var connectionString = config["DATABASE_URL"] ?? config.GetConnectionString("Default");
-builder.Services.AddDbContext<AppDbContext>(o =>
+builder.Services.AddDbContextPool<AppDbContext>(o =>
 {
     if (!string.IsNullOrWhiteSpace(connectionString))
         o.UseNpgsql(DbUrl.ToNpgsql(connectionString));
@@ -115,6 +115,12 @@ builder.Services.AddScoped<TokenService>();
 builder.Services.AddSingleton(new PasskeyRelyingParty(origins, config["Auth:PasskeyRpId"]));
 builder.Services.AddSingleton<PasskeyChallengeStore>();
 builder.Services.AddHostedService<CleanupService>();
+builder.Services.AddMemoryCache();
+builder.Services.AddHttpClient();
+builder.Services.AddSingleton<UserDirectory>();
+builder.Services.AddSingleton<BackgroundDb>();
+builder.Services.AddHostedService<KeepAwakeService>(); // stops Render's free plan putting the API to sleep
+builder.Services.AddHostedService<DbKeepWarmService>(); // keeps Neon awake while someone is online
 
 builder.Services.AddSignalR(o =>
 {
@@ -188,6 +194,9 @@ static class DbUrl
         var db = uri.AbsolutePath.Trim('/');
         var port = uri.Port > 0 ? uri.Port : 5432;
         return $"Host={uri.Host};Port={port};Database={db};Username={userInfo[0]};" +
-               $"Password={(userInfo.Length > 1 ? userInfo[1] : "")};SSL Mode=Require;Maximum Pool Size=10";
+               $"Password={(userInfo.Length > 1 ? userInfo[1] : "")};SSL Mode=Require;Maximum Pool Size=10;" +
+               // TCP keepalive stops idle pooled connections being silently dropped by proxies,
+               // so the first message after a quiet spell doesn't hit a dead connection.
+               "Keepalive=30";
     }
 }

@@ -57,11 +57,43 @@ export class ChatClient extends EventTarget {
   }
 
   async start() {
+    this._stopped = false
+    this._fastConnect = typeof WebSocket !== 'undefined'
+    this._buildConnection()
+
+    // Come back online immediately when the network returns or the app is reopened,
+    // instead of waiting for the next scheduled retry (phones freeze background tabs).
+    this._onOnline = () => this.ensureConnected()
+    this._onVisible = () => document.visibilityState === 'visible' && this.ensureConnected()
+    window.addEventListener('online', this._onOnline)
+    window.addEventListener('pageshow', this._onOnline)
+    document.addEventListener('visibilitychange', this._onVisible)
+
+    // Contacts are already loaded from this phone's storage, so connect straight away;
+    // the server's contact list is refreshed once connected.
+    await this._connect()
+  }
+
+  /**
+   * Builds the SignalR connection. The first try goes straight to WebSockets (skipping the extra
+   * "negotiate" HTTP round trip); if that fails, later tries use normal negotiation, which can fall
+   * back to other transports on networks that block WebSockets.
+   */
+  _buildConnection() {
+    const options = { accessTokenFactory: () => getAccessToken(), withCredentials: false }
+    if (this._fastConnect) {
+      options.transport = signalR.HttpTransportType.WebSockets
+      options.skipNegotiation = true
+    }
     this.connection = new signalR.HubConnectionBuilder()
-      .withUrl(`${API_URL}/hubs/chat`, { accessTokenFactory: () => getAccessToken(), withCredentials: false })
-      .withAutomaticReconnect({ nextRetryDelayInMilliseconds: (ctx) => Math.min(30_000, 1000 * 2 ** ctx.previousRetryCount) })
+      .withUrl(`${API_URL}/hubs/chat`, options)
+      // Retry quickly at first (most drops are brief network blips), then every 10 s at most. Never gives up.
+      .withAutomaticReconnect({ nextRetryDelayInMilliseconds: (ctx) => [0, 1000, 2000, 5000][ctx.previousRetryCount] ?? 10_000 })
       .configureLogging(signalR.LogLevel.Warning)
       .build()
+    // Notice a dead connection sooner (default is 30 s); the server pings every 15 s.
+    this.connection.serverTimeoutInMilliseconds = 40_000
+    this.connection.keepAliveIntervalInMilliseconds = 15_000
 
     this.connection.on('envelope', (env) => this._processEnvelopes([env]))
     this.connection.on('signal', (from, payload) => this._onSignal(from, payload))
@@ -94,50 +126,95 @@ export class ChatClient extends EventTarget {
     })
     this.connection.onclose(() => {
       this._setState('disconnected')
-      // automatic reconnect gave up (e.g. server asleep on the free plan) – keep trying slowly
-      this._retryTimer = setTimeout(() => this._connect(), 15_000)
+      // Closed for good (e.g. the server was asleep on the free plan) – keep trying.
+      if (!this._stopped && !this._restarting) this._scheduleRetry()
     })
-
-    this._onOnline = () => this.connection.state === 'Disconnected' && this._connect()
-    window.addEventListener('online', this._onOnline)
-
-    await this.loadContacts().catch(() => {})
-    await this._connect()
   }
 
   async stop() {
+    this._stopped = true
     clearTimeout(this._retryTimer)
     this.calls?.dispose()
     this.location?.pause()
     window.removeEventListener('online', this._onOnline)
-    if (this.connection) {
-      this.connection.onclose(() => {})
-      await this.connection.stop().catch(() => {})
-    }
+    window.removeEventListener('pageshow', this._onOnline)
+    document.removeEventListener('visibilitychange', this._onVisible)
+    await this.connection?.stop().catch(() => {})
     this.db?.close()
+  }
+
+  /** Retries soon at first, then backs off to every 15 s while the server stays unreachable. */
+  _scheduleRetry() {
+    clearTimeout(this._retryTimer)
+    const delay = Math.min(15_000, 1000 * 2 ** (this._failures || 0))
+    this._failures = (this._failures || 0) + 1
+    this._retryTimer = setTimeout(() => this._connect(), delay)
   }
 
   async _connect() {
     clearTimeout(this._retryTimer)
-    if (this.connection.state !== 'Disconnected') return
+    if (this._stopped || this.connection.state !== 'Disconnected') return
     this._setState('connecting')
     try {
       await this.connection.start()
+      this._failures = 0
       this._setState('connected')
       await this._afterConnect()
-    } catch {
+    } catch (e) {
+      if (this._stopped) return
       this._setState('disconnected')
-      this._retryTimer = setTimeout(() => this._connect(), 10_000)
+      if (this._fastConnect && this.connection.state === 'Disconnected') {
+        // Direct WebSocket failed: use normal negotiation from now on (it picks the best transport).
+        console.warn('Direct WebSocket connection failed, using negotiation', e)
+        this._fastConnect = false
+        this._buildConnection()
+      }
+      this._scheduleRetry()
     }
+  }
+
+  /**
+   * Called when the app comes back to the foreground or the network returns. Reconnects right away
+   * if needed; if the connection looks open, checks it really is (a phone that slept can hold a dead socket).
+   */
+  async ensureConnected() {
+    if (this._stopped || !this.connection) return
+    const state = this.connection.state
+    if (state === 'Disconnected') return this._connect()
+    if (state === 'Reconnecting') return this._restart()
+    if (state !== 'Connected') return
+    try {
+      const timeout = new Promise((_, reject) => setTimeout(() => reject(new Error('timeout')), 5000))
+      await Promise.race([this.connection.invoke('Online'), timeout])
+      await this.syncPending() // pick up anything that arrived while the app was in the background
+      this._emit('messages')
+    } catch {
+      await this._restart()
+    }
+  }
+
+  async _restart() {
+    if (this._restarting || this._stopped) return
+    this._restarting = true
+    try {
+      await this.connection.stop().catch(() => {})
+    } finally {
+      this._restarting = false
+    }
+    this._failures = 0
+    await this._connect()
   }
 
   async _afterConnect() {
     try {
-      const ids = await this.connection.invoke('Online')
-      this.online = new Set(ids)
-      this._emit('presence')
-      await this.loadContacts()
-      await this.syncPending()
+      // Messages first: deliver what's waiting and send what's queued, in parallel with the refreshes.
+      const online = this.connection.invoke('Online').then((ids) => {
+        this.online = new Set(ids)
+        this._emit('presence')
+      })
+      const contacts = this.loadContacts().catch((e) => console.warn('contacts refresh failed', e))
+      await Promise.all([online, contacts, this.syncPending(), this.flushOutbox()])
+      // A contact who just finished setting up may have messages waiting for their key.
       await this.flushOutbox()
     } catch (e) {
       console.warn('sync failed', e)
@@ -171,7 +248,17 @@ export class ChatClient extends EventTarget {
     this.me = await api('/api/users/me/key', { method: 'PUT', body: { publicKey: this.identity.publicJwk } })
   }
 
-  async loadContacts() {
+  /** Refreshes contacts from the server. Concurrent callers share one request. */
+  loadContacts() {
+    if (!this._loadingContacts) {
+      this._loadingContacts = this._loadContacts().finally(() => {
+        this._loadingContacts = null
+      })
+    }
+    return this._loadingContacts
+  }
+
+  async _loadContacts() {
     const users = await api('/api/users/')
     for (const u of users) {
       const known = this.contacts.get(u.id)
@@ -281,6 +368,34 @@ export class ChatClient extends EventTarget {
     const ack = []
     const delivered = new Map() // peerId -> [message ids]
 
+    // The same envelope can arrive live and again from a sync before the ack lands: handle it once.
+    this._doneEnvelopes ??= new Set()
+    this._busyEnvelopes ??= new Set()
+    if (this._doneEnvelopes.size > 5000) this._doneEnvelopes.clear()
+    envelopes = envelopes.filter((env) => {
+      if (this._busyEnvelopes.has(env.id)) return false // the other copy will ack it once stored
+      if (this._doneEnvelopes.has(env.id)) {
+        ack.push(env.id) // already stored – just make sure the server forgets it
+        return false
+      }
+      this._busyEnvelopes.add(env.id)
+      return true
+    })
+    if (!envelopes.length) {
+      if (ack.length) await this.connection.invoke('Ack', ack).catch(() => {})
+      return
+    }
+    try {
+      await this._handleEnvelopes(envelopes, ack, delivered)
+    } finally {
+      for (const env of envelopes) {
+        this._busyEnvelopes.delete(env.id)
+        this._doneEnvelopes.add(env.id)
+      }
+    }
+  }
+
+  async _handleEnvelopes(envelopes, ack, delivered) {
     for (const env of envelopes) {
       try {
         if (!this.contacts.has(env.from)) await this.loadContacts()
@@ -318,13 +433,17 @@ export class ChatClient extends EventTarget {
       ack.push(env.id) // always ack – an undecryptable envelope would otherwise be retried forever
     }
 
-    if (ack.length) await this.connection.invoke('Ack', ack).catch(() => {})
+    // Show the new messages now; acks and receipts are network round trips the user shouldn't wait for.
+    this._emit('messages')
+
+    const reads = []
     for (const [peerId, ids] of delivered) {
       const status = this.activePeer === peerId && document.visibilityState === 'visible' ? 'read' : 'delivered'
-      await this._sendReceipt(peerId, ids, status)
-      if (status === 'read') await this._markLocalRead(peerId)
+      if (status === 'read') reads.push(this._markLocalRead(peerId))
+      this._sendReceipt(peerId, ids, status).catch(() => {})
     }
-    this._emit('messages')
+    await Promise.all(reads)
+    if (ack.length) await this.connection.invoke('Ack', ack).catch(() => {})
   }
 
   async _storeIncoming(env, body) {

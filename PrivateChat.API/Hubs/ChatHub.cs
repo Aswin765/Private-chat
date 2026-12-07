@@ -25,6 +25,8 @@ public class ChatHub(
     PresenceTracker presence,
     PushService push,
     HubRateLimiter limiter,
+    UserDirectory users,
+    BackgroundDb background,
     IOptions<ChatOptions> chat) : Hub
 {
     private Guid Me => Context.User.GetUserId();
@@ -33,7 +35,7 @@ public class ChatHub(
     {
         if (presence.Connected(Me))
             await Clients.Others.SendAsync("presence", Me, true, DateTime.UtcNow);
-        await TouchLastSeen();
+        TouchLastSeen(); // in the background: the client can start sending right away (and it wakes the DB early)
         await base.OnConnectedAsync();
     }
 
@@ -41,7 +43,7 @@ public class ChatHub(
     {
         if (presence.Disconnected(Me))
         {
-            await TouchLastSeen();
+            TouchLastSeen();
             await Clients.Others.SendAsync("presence", Me, false, DateTime.UtcNow);
         }
         await base.OnDisconnectedAsync(exception);
@@ -58,19 +60,29 @@ public class ChatHub(
             throw new HubException("Invalid payload size.");
         if (req.To == Me) throw new HubException("Cannot send to yourself.");
 
-        var sender = await db.Users.AsNoTracking().FirstOrDefaultAsync(u => u.Id == Me)
-                     ?? throw new HubException("Unknown sender.");
-        if (!await db.Users.AnyAsync(u => u.Id == req.To)) throw new HubException("Unknown recipient.");
+        // Cached lookups: no database round trips here once the users are known.
+        var senderName = await users.NameAsync(Me) ?? throw new HubException("Unknown sender.");
+        if (!await users.ExistsAsync(req.To)) throw new HubException("Unknown recipient.");
 
-        var env = new Envelope { SenderId = Me, RecipientId = req.To, Kind = req.Kind, Payload = req.Payload };
+        var env = new Envelope
+        {
+            Id = Guid.CreateVersion7(), CreatedAt = DateTime.UtcNow,
+            SenderId = Me, RecipientId = req.To, Kind = req.Kind, Payload = req.Payload,
+        };
         db.Envelopes.Add(env);
-        await db.SaveChangesAsync();
 
-        await Clients.User(req.To.ToString())
-            .SendAsync("envelope", new EnvelopeDto(env.Id, env.SenderId, env.Kind, env.Payload, env.CreatedAt));
+        // Relay to an online recipient straight away and store the copy at the same time, instead of
+        // making the recipient wait for the database write. The stored copy is what makes delivery
+        // reliable: it stays until the recipient acknowledges it (see Ack), and clients ignore duplicates.
+        var online = presence.IsOnline(req.To);
+        var save = db.SaveChangesAsync();
+        var relay = online
+            ? Clients.User(req.To.ToString()).SendAsync("envelope", new EnvelopeDto(env.Id, env.SenderId, env.Kind, env.Payload, env.CreatedAt))
+            : Task.CompletedTask;
+        await Task.WhenAll(save, relay);
 
-        if (env.Kind == "msg" && !presence.IsOnline(req.To))
-            push.NotifyNewMessage(req.To, Me, sender.Name);
+        if (env.Kind == "msg" && !online)
+            push.NotifyNewMessage(req.To, Me, senderName);
 
         return new SendResult(env.Id, env.CreatedAt);
     }
@@ -93,7 +105,14 @@ public class ChatHub(
         Limit(1);
         if (ids.Length == 0) return;
         if (ids.Length > 500) throw new HubException("Too many ids.");
-        await db.Envelopes.Where(e => e.RecipientId == Me && ids.Contains(e.Id)).ExecuteDeleteAsync();
+        var me = Me;
+        var deleted = await db.Envelopes.Where(e => e.RecipientId == me && ids.Contains(e.Id)).ExecuteDeleteAsync();
+
+        // A live message can be acknowledged before the sender's copy has finished saving.
+        // Try again shortly so it isn't delivered a second time on the next sync.
+        if (deleted < ids.Length)
+            background.Run(d => d.Envelopes.Where(e => e.RecipientId == me && ids.Contains(e.Id)).ExecuteDeleteAsync(),
+                TimeSpan.FromSeconds(5));
     }
 
     /// <summary>
@@ -114,8 +133,8 @@ public class ChatHub(
         }
         else if (req.Ring)
         {
-            var caller = await db.Users.AsNoTracking().Where(u => u.Id == Me).Select(u => u.Name).FirstOrDefaultAsync();
-            if (caller is not null && await db.Users.AnyAsync(u => u.Id == req.To))
+            var caller = await users.NameAsync(Me);
+            if (caller is not null && await users.ExistsAsync(req.To))
                 push.NotifyIncomingCall(req.To, Me, caller);
         }
         return online;
@@ -134,8 +153,12 @@ public class ChatHub(
         if (!limiter.TryAcquire(Me, cost)) throw new HubException("Slow down – too many requests.");
     }
 
-    private Task TouchLastSeen() =>
-        db.Users.Where(u => u.Id == Me).ExecuteUpdateAsync(s => s.SetProperty(u => u.LastSeenAt, DateTime.UtcNow));
+    private void TouchLastSeen()
+    {
+        var me = Me;
+        var now = DateTime.UtcNow;
+        background.Run(d => d.Users.Where(u => u.Id == me).ExecuteUpdateAsync(s => s.SetProperty(u => u.LastSeenAt, now)));
+    }
 }
 
 /// <summary>Per-user token bucket for hub calls (about 3 calls/second sustained, bursts up to 60).</summary>
