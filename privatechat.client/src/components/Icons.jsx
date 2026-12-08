@@ -137,6 +137,38 @@ export const IconPin = ({ size = 24 }) => (
     <circle cx="12" cy="10" r="3" />
   </svg>
 )
+export const IconSpeaker = () => (
+  <svg {...base}>
+    <path d="M11 5 6 9H2v6h4l5 4z" />
+    <path d="M15.5 8.5a5 5 0 0 1 0 7M19 5a10 10 0 0 1 0 14" />
+  </svg>
+)
+export const IconMinimize = () => (
+  <svg {...base}>
+    <path d="m6 9 6 6 6-6" />
+  </svg>
+)
+export const IconChat = ({ size = 24 }) => (
+  <svg {...base} width={size} height={size}>
+    <path d="M21 11.5a8.4 8.4 0 0 1-9 8.4 9 9 0 0 1-4-.9L3 20.5l1.5-4.4A8.4 8.4 0 0 1 12 3a8.4 8.4 0 0 1 9 8.5z" />
+  </svg>
+)
+export const IconPip = () => (
+  <svg {...base}>
+    <rect x="2" y="4" width="20" height="16" rx="2" />
+    <rect x="12" y="12" width="7" height="5" rx="1" fill="currentColor" stroke="none" />
+  </svg>
+)
+export const IconCallIn = ({ size = 16 }) => (
+  <svg {...base} width={size} height={size}>
+    <path d="M17 7 7 17M15 17H7V9" />
+  </svg>
+)
+export const IconCallOut = ({ size = 16 }) => (
+  <svg {...base} width={size} height={size}>
+    <path d="M7 17 17 7M9 7h8v8" />
+  </svg>
+)
 export const IconClose = () => (
   <svg {...base}>
     <path d="M18 6 6 18M6 6l12 12" />

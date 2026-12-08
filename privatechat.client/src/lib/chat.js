@@ -63,7 +63,10 @@ export class ChatClient extends EventTarget {
 
     // Come back online immediately when the network returns or the app is reopened,
     // instead of waiting for the next scheduled retry (phones freeze background tabs).
-    this._onOnline = () => this.ensureConnected()
+    this._onOnline = () => {
+      this.ensureConnected()
+      this.calls?.onNetworkBack()
+    }
     this._onVisible = () => document.visibilityState === 'visible' && this.ensureConnected()
     window.addEventListener('online', this._onOnline)
     window.addEventListener('pageshow', this._onOnline)
@@ -122,6 +125,7 @@ export class ChatClient extends EventTarget {
     this.connection.onreconnecting(() => this._setState('connecting'))
     this.connection.onreconnected(() => {
       this._setState('connected')
+      this.calls?.onNetworkBack() // a call that dropped with the network can reconnect right away
       this._afterConnect()
     })
     this.connection.onclose(() => {
@@ -413,6 +417,8 @@ export class ChatClient extends EventTarget {
           await this.location?.applyRemoteStop(env.from, body.id)
         } else if (env.kind === 'ctl' && body.t === 'locdecline') {
           await this.location?.applyDecline(env.from, body.id, body.r)
+        } else if (env.kind === 'ctl' && body.t === 'missed') {
+          await this.calls?.onRemoteMissed(env.from, body)
         } else if (env.kind === 'msg' && ['text', 'file', 'location', 'locreq'].includes(body.t)) {
           const isNew = await this._storeIncoming(env, body)
           if (!delivered.has(env.from)) delivered.set(env.from, [])
@@ -659,13 +665,17 @@ export class ChatClient extends EventTarget {
   }
 
   async _setStatus(id, status) {
-    const m = await this.db.get('messages', id)
-    if (!m) return
-    if (status === 'failed' || STATUS_RANK[status] > (STATUS_RANK[m.status] ?? 0)) {
+    // One transaction: a read receipt can arrive while "sent" is being saved, and must not be overwritten.
+    const tx = this.db.transaction('messages', 'readwrite')
+    const m = await tx.store.get(id)
+    let changed = false
+    if (m && (status === 'failed' ? m.status === 'pending' : STATUS_RANK[status] > (STATUS_RANK[m.status] ?? 0))) {
       m.status = status
-      await this.db.put('messages', m)
-      this._emit('messages')
+      await tx.store.put(m)
+      changed = true
     }
+    await tx.done
+    if (changed) this._emit('messages')
   }
 
   // ---------- reading / typing ----------
@@ -766,15 +776,34 @@ export class ChatClient extends EventTarget {
     }
   }
 
-  /** Adds a call to the chat history (only on this phone). */
-  async addCallLog(peerId, { dir, video, result, duration = 0, ts = Date.now() }) {
+  /** Adds a call to the chat history (only on this phone). Returns false if that call is already logged. */
+  async addCallLog(peerId, { id, dir, video, result, duration = 0, ts = Date.now() }) {
     const missed = dir === 'in' && result === 'missed'
-    const msg = { id: crypto.randomUUID(), peerId, dir, type: 'call', text: '', ts, status: 'received', read: !missed, call: { video, result, duration } }
+    const msgId = id ? `call-${id}` : crypto.randomUUID()
+    if (id && (await this.db.get('messages', msgId))) return false
+    const msg = { id: msgId, peerId, dir, type: 'call', text: '', ts, status: 'received', read: !missed, call: { video, result, duration } }
     await this.db.put('messages', msg)
     const isActive = this.activePeer === peerId && document.visibilityState === 'visible'
     await touchChat(this.db, msg, { incrementUnread: missed && !isActive })
     if (dir === 'in') await this._unhide(peerId) // a deleted contact comes back when they call
     this._emit('messages')
+    return true
+  }
+
+  /** Every call on this phone, newest first (for the Calls tab). */
+  async getCallHistory(limit = 300) {
+    const out = []
+    let cursor = await this.db.transaction('messages').store.openCursor()
+    while (cursor) {
+      if (cursor.value.type === 'call') out.push(cursor.value)
+      cursor = await cursor.continue()
+    }
+    return out.sort((a, b) => b.ts - a.ts).slice(0, limit)
+  }
+
+  /** Queues an encrypted control message that is stored until the contact's phone receives it. */
+  queueControl(peerId, body) {
+    return this._queueControl(peerId, body)
   }
 
   /** Stores and sends a location message (used by the live-location manager). */

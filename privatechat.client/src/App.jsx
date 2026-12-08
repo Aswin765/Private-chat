@@ -50,6 +50,9 @@ function ChatApp({ me, config }) {
 
   // Boot the chat engine.
   useEffect(() => {
+    // Opened from a missed-call notification's "Call back" button: call once connected.
+    const params = new URLSearchParams(location.search)
+    const callBack = params.get('chat') && params.get('call')
     const c = new ChatClient(me)
     let raf = 0
     const onChange = () => {
@@ -68,6 +71,9 @@ function ChatApp({ me, config }) {
         if (stopped) return
         setClient(c)
         return c.start()
+      })
+      .then(() => {
+        if (!stopped && callBack) c.calls.start(params.get('chat'), callBack === 'video').catch(() => {})
       })
       .catch((e) => !stopped && setError(e.message || 'Could not start.'))
 
@@ -90,7 +96,11 @@ function ChatApp({ me, config }) {
   useEffect(() => {
     if (!client) return
     const onVisible = () => document.visibilityState === 'visible' && activePeer && client.markRead(activePeer)
-    const onSwMessage = (e) => e.data?.type === 'open-chat' && e.data.peerId && setActivePeer(e.data.peerId)
+    const onSwMessage = (e) => {
+      if (e.data?.type !== 'open-chat' || !e.data.peerId) return
+      setActivePeer(e.data.peerId)
+      if (e.data.call) client.calls.start(e.data.peerId, e.data.call === 'video').catch(() => {})
+    }
     document.addEventListener('visibilitychange', onVisible)
     navigator.serviceWorker?.addEventListener('message', onSwMessage)
     return () => {

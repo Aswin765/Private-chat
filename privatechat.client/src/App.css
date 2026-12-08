@@ -650,6 +650,113 @@
   0% { box-shadow: 0 0 0 0 rgb(34 197 94 / 0.6); }
   100% { box-shadow: 0 0 0 18px rgb(34 197 94 / 0); }
 }
+@media (max-width: 400px) {
+  .call-controls { gap: 12px; }
+  .call-btn { width: 54px; height: 54px; }
+}
+
+/* minimise / picture-in-picture (top-left of the call screen) */
+.call-corner {
+  position: absolute;
+  top: max(12px, env(safe-area-inset-top));
+  left: 10px;
+  z-index: 4;
+  display: flex;
+  gap: 4px;
+}
+.with-video .call-corner { top: calc(max(12px, env(safe-area-inset-top)) + 50px); }
+.icon-btn.light { color: #fff; background: rgb(0 0 0 / 0.25); border-radius: 50%; }
+
+/* "X tried to call you" while you're on a call */
+.call-waiting {
+  position: relative;
+  z-index: 3;
+  margin: 14px 16px 0;
+  padding: 8px 14px;
+  border-radius: 999px;
+  background: rgb(255 255 255 / 0.16);
+  backdrop-filter: blur(6px);
+  font-size: 0.9rem;
+}
+
+/* quick replies / audio output list */
+.call-sheet {
+  position: absolute;
+  left: 50%;
+  bottom: calc(max(28px, env(safe-area-inset-bottom)) + 96px);
+  transform: translateX(-50%);
+  z-index: 5;
+  width: min(92vw, 360px);
+  display: flex;
+  flex-direction: column;
+  border-radius: 16px;
+  overflow: hidden;
+  background: rgb(20 30 27 / 0.96);
+  box-shadow: 0 10px 30px rgb(0 0 0 / 0.5);
+}
+.call-sheet button {
+  border: 0;
+  background: none;
+  color: #fff;
+  text-align: left;
+  padding: 14px 18px;
+  font-size: 0.95rem;
+  border-bottom: 1px solid rgb(255 255 255 / 0.08);
+}
+.call-sheet button:hover,
+.call-sheet button:focus-visible { background: rgb(255 255 255 / 0.08); }
+.call-sheet button.selected { color: #4ade80; font-weight: 600; }
+.call-sheet button.muted { text-align: center; opacity: 0.7; border-bottom: 0; }
+
+/* minimised call: floating bubble, the app stays usable underneath */
+.call-bubble {
+  position: fixed;
+  right: 12px;
+  bottom: calc(max(12px, env(safe-area-inset-bottom)) + 64px);
+  z-index: 50;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 6px 6px 8px;
+  max-width: calc(100vw - 24px);
+  border-radius: 999px;
+  color: #fff;
+  background: #14532d;
+  box-shadow: 0 6px 22px rgb(0 0 0 / 0.35);
+  animation: bubble-in 0.18s ease-out;
+}
+.call-bubble.warn { background: #92400e; }
+.call-bubble-main { display: flex; align-items: center; gap: 8px; min-width: 0; border: 0; background: none; color: inherit; padding: 0 6px 0 0; text-align: left; }
+.call-bubble-text { display: flex; flex-direction: column; min-width: 0; line-height: 1.2; }
+.call-bubble-text strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 140px; }
+.call-bubble-text .call-status { font-size: 0.8rem; }
+.bubble-video { width: 64px; height: 48px; object-fit: cover; border-radius: 999px 10px 10px 999px; background: #000; }
+.call-btn.small { width: 40px; height: 40px; }
+.call-btn.small svg { width: 20px; height: 20px; }
+@keyframes bubble-in { from { transform: scale(0.8); opacity: 0; } to { transform: none; opacity: 1; } }
+
+/* Chats / Calls tabs and the call history list */
+.tabs { display: flex; border-bottom: 1px solid var(--border, rgb(0 0 0 / 0.08)); }
+.tabs button {
+  flex: 1;
+  border: 0;
+  background: none;
+  padding: 10px 0;
+  font-weight: 600;
+  color: inherit;
+  opacity: 0.6;
+  border-bottom: 3px solid transparent;
+}
+.tabs button.active { opacity: 1; color: var(--brand); border-bottom-color: var(--brand); }
+.call-history-row { display: flex; align-items: center; }
+.call-history-row .chat-row { flex: 1; min-width: 0; }
+.call-redial { color: var(--brand); margin-right: 8px; }
+.call-dir { display: inline-flex; align-items: center; gap: 4px; }
+.call-dir svg { color: #16a34a; flex: none; }
+.call-dir.missed svg,
+.chat-row-name.missed { color: var(--danger); }
+.call-history-error { margin: 8px 12px; color: var(--danger); font-size: 0.9rem; }
+
 .call-log { display: inline-flex; align-items: center; gap: 8px; border: 0; background: none; padding: 4px 2px; color: inherit; font-weight: 500; }
 .call-log-icon { display: grid; place-items: center; width: 32px; height: 32px; border-radius: 50%; background: rgb(0 0 0 / 0.07); color: var(--brand); }
 .call-log.missed .call-log-icon { color: var(--danger); }

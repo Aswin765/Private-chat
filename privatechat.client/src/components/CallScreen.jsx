@@ -1,16 +1,34 @@
 import { useEffect, useReducer, useRef, useState } from 'react'
 import Avatar from './Avatar'
-import { IconHangup, IconLock, IconMic, IconMicOff, IconPhone, IconSwitchCamera, IconVideo, IconVideoOff } from './Icons'
-import { playTone } from '../lib/ringtone'
+import {
+  IconChat,
+  IconHangup,
+  IconLock,
+  IconMic,
+  IconMicOff,
+  IconMinimize,
+  IconPhone,
+  IconPip,
+  IconSpeaker,
+  IconSwitchCamera,
+  IconVideo,
+  IconVideoOff,
+} from './Icons'
+import { playOnce, playTone } from '../lib/ringtone'
+import { QUICK_REPLIES, canChooseAudioOutput } from '../lib/call'
 
-function Media({ stream, muted = false, video, className, mirrored }) {
+function Media({ stream, muted = false, video, className, mirrored, sinkId }) {
   const ref = useRef(null)
   useEffect(() => {
     const el = ref.current
     if (!el || !stream) return
     if (el.srcObject !== stream) el.srcObject = stream
     el.play?.().catch(() => {})
-  }, [stream])
+  }, [stream, video])
+  useEffect(() => {
+    const el = ref.current
+    if (el && sinkId !== undefined && el.setSinkId && el.sinkId !== sinkId) el.setSinkId(sinkId).catch(() => {})
+  }, [sinkId, video])
   if (video)
     return <video ref={ref} className={`${className} ${mirrored ? 'mirrored' : ''}`} autoPlay playsInline muted={muted} />
   return <audio ref={ref} autoPlay />
@@ -40,10 +58,27 @@ const ENDED_TEXT = {
   failed: 'Call failed – connection problem',
 }
 
+/** Plays the short call sounds when the call connects, drops, recovers or ends. */
+function useCallSounds(call) {
+  const state = call?.state
+  const reconnecting = !!call?.reconnecting
+  const prev = useRef({ state: undefined, reconnecting: false })
+  useEffect(() => {
+    const p = prev.current
+    if (state === 'active' && p.state && p.state !== 'active') playOnce('connected')
+    if (state === 'active' && reconnecting && !p.reconnecting) playOnce('drop')
+    if (state === 'active' && !reconnecting && p.reconnecting) playOnce('connected')
+    if (state === 'ended' && p.state && p.state !== 'ended') playOnce(call?.result === 'busy' ? 'busy' : 'ended')
+    prev.current = { state, reconnecting }
+  }, [state, reconnecting, call?.result])
+}
+
 export default function CallScreen({ client }) {
   const calls = client.calls
   const [, rerender] = useReducer((x) => x + 1, 0)
   const [error, setError] = useState('')
+  const [showReplies, setShowReplies] = useState(false)
+  const [outputs, setOutputs] = useState(null) // audio output menu (null = closed)
 
   useEffect(() => {
     calls.addEventListener('change', rerender)
@@ -58,13 +93,26 @@ export default function CallScreen({ client }) {
     if (state === 'incoming') return playTone('incoming')
     if (state === 'ringing') return playTone('ringback')
   }, [state])
+  useCallSounds(call)
+
+  // Close the little menus when the call changes state.
+  const stateKey = `${call?.id}:${state}`
+  const [seenKey, setSeenKey] = useState(stateKey)
+  if (seenKey !== stateKey) {
+    setSeenKey(stateKey)
+    setShowReplies(false)
+    setOutputs(null)
+    setError('')
+  }
 
   const timer = useTimer(state === 'active', call?.connectedAt)
 
   if (!call) return null
   const peer = client.contacts.get(call.peerId) || { name: 'Unknown' }
-  const remoteHasVideo = call.video && call.remoteStream?.getVideoTracks().some((t) => t.readyState === 'live')
+  const remoteHasVideo = call.video && call.remoteStream?.getVideoTracks().some((t) => t.readyState === 'live' && !t.muted)
   const showVideo = call.video && (state === 'active' || state === 'connecting') && remoteHasVideo
+  const hasCamera = call.localStream?.getVideoTracks().some((t) => t.readyState === 'live')
+  const inCall = state === 'active' || state === 'connecting' || state === 'outgoing' || state === 'ringing'
 
   let status
   if (state === 'outgoing') status = call.peerOnline === false ? 'Calling… (notifying their phone)' : 'Calling…'
@@ -83,10 +131,65 @@ export default function CallScreen({ client }) {
     }
   }
 
+  const openOutputs = act(async () => {
+    const list = await calls.audioOutputs()
+    if (!list.length) throw new Error('This browser can’t switch the audio output. Use your phone’s volume or Bluetooth controls.')
+    setOutputs(list)
+  })
+
+  const pip = act(async () => {
+    const el = document.querySelector('.call-screen .remote-video')
+    if (document.pictureInPictureElement) await document.exitPictureInPicture()
+    else if (el?.requestPictureInPicture) await el.requestPictureInPicture()
+  })
+  const canPip = showVideo && typeof document !== 'undefined' && document.pictureInPictureEnabled
+
+  // ---------- minimised: a small bubble over the app ----------
+  if (call.minimized && state !== 'incoming') {
+    return (
+      <div className={`call-bubble ${call.reconnecting ? 'warn' : ''}`} role="region" aria-label={`Call with ${peer.name}`}>
+        {call.remoteStream && (
+          <Media stream={call.remoteStream} video={showVideo} className="bubble-video" sinkId={call.sinkId} />
+        )}
+        <button className="call-bubble-main" onClick={() => calls.setMinimized(false)} aria-label="Return to call">
+          {!showVideo && <Avatar user={peer} size={36} />}
+          <span className="call-bubble-text">
+            <strong>{peer.name}</strong>
+            <span className="call-status">{status}</span>
+          </span>
+        </button>
+        {state !== 'ended' && (
+          <>
+            <button className={`call-btn small ${call.muted ? 'on' : ''}`} onClick={() => calls.toggleMute()} aria-label={call.muted ? 'Unmute' : 'Mute'}>
+              {call.muted ? <IconMicOff /> : <IconMic />}
+            </button>
+            <button className="call-btn small decline" onClick={() => calls.hangup()} aria-label="End call">
+              <IconHangup />
+            </button>
+          </>
+        )}
+      </div>
+    )
+  }
+
+  // ---------- full screen ----------
   return (
     <div className={`call-screen ${showVideo ? 'with-video' : ''}`} role="dialog" aria-modal="true" aria-label={`Call with ${peer.name}`}>
       {/* Remote media: full-screen video, or a hidden audio element for voice calls. */}
-      {call.remoteStream && <Media stream={call.remoteStream} video={call.video} className="remote-video" />}
+      {call.remoteStream && <Media stream={call.remoteStream} video={call.video} className="remote-video" sinkId={call.sinkId} />}
+
+      {inCall && (
+        <div className="call-corner">
+          <button className="icon-btn light" onClick={() => calls.setMinimized(true)} aria-label="Minimise call" title="Minimise – keep chatting during the call">
+            <IconMinimize />
+          </button>
+          {canPip && (
+            <button className="icon-btn light" onClick={pip} aria-label="Picture in picture" title="Picture in picture">
+              <IconPip />
+            </button>
+          )}
+        </div>
+      )}
 
       {(!showVideo || state !== 'active') && (
         <div className="call-info">
@@ -107,7 +210,13 @@ export default function CallScreen({ client }) {
         </div>
       )}
 
-      {call.video && call.localStream && state !== 'ended' && (
+      {call.waiting && (
+        <p className="call-waiting" role="status">
+          📞 {call.waiting} tried to call you – they’ll see you’re busy
+        </p>
+      )}
+
+      {call.video && call.localStream && hasCamera && state !== 'ended' && (
         <Media stream={call.localStream} video muted className={`local-video ${call.cameraOff ? 'off' : ''}`} mirrored={call.facing === 'user'} />
       )}
 
@@ -117,11 +226,49 @@ export default function CallScreen({ client }) {
         </p>
       )}
 
+      {showReplies && (
+        <div className="call-sheet" role="menu" aria-label="Reply with a message">
+          {QUICK_REPLIES.map((text) => (
+            <button key={text} role="menuitem" onClick={act(() => calls.declineWithMessage(text))}>
+              {text}
+            </button>
+          ))}
+          <button className="muted" onClick={() => setShowReplies(false)}>
+            Cancel
+          </button>
+        </div>
+      )}
+
+      {outputs && (
+        <div className="call-sheet" role="menu" aria-label="Play call audio on">
+          {outputs.map((d, i) => (
+            <button
+              key={d.deviceId}
+              role="menuitemradio"
+              aria-checked={(call.sinkId || 'default') === d.deviceId}
+              className={(call.sinkId || 'default') === d.deviceId ? 'selected' : ''}
+              onClick={() => {
+                calls.setAudioOutput(d.deviceId)
+                setOutputs(null)
+              }}
+            >
+              {d.label || (d.deviceId === 'default' ? 'Default' : `Output ${i + 1}`)}
+            </button>
+          ))}
+          <button className="muted" onClick={() => setOutputs(null)}>
+            Cancel
+          </button>
+        </div>
+      )}
+
       <div className="call-controls">
         {state === 'incoming' ? (
           <>
             <button className="call-btn decline" onClick={() => calls.decline()} aria-label="Decline">
               <IconHangup />
+            </button>
+            <button className="call-btn" onClick={() => setShowReplies((v) => !v)} aria-label="Reply with a message" title="Can’t talk? Send a quick message instead">
+              <IconChat />
             </button>
             <button className="call-btn accept" onClick={act(() => calls.accept())} aria-label="Accept">
               {call.video ? <IconVideo /> : <IconPhone />}
@@ -132,20 +279,31 @@ export default function CallScreen({ client }) {
             <button className={`call-btn ${call.muted ? 'on' : ''}`} onClick={() => calls.toggleMute()} aria-label={call.muted ? 'Unmute' : 'Mute'} aria-pressed={call.muted}>
               {call.muted ? <IconMicOff /> : <IconMic />}
             </button>
-            {call.video && (
-              <>
-                <button
-                  className={`call-btn ${call.cameraOff ? 'on' : ''}`}
-                  onClick={() => calls.toggleCamera()}
-                  aria-label={call.cameraOff ? 'Turn camera on' : 'Turn camera off'}
-                  aria-pressed={call.cameraOff}
-                >
-                  {call.cameraOff ? <IconVideoOff /> : <IconVideo />}
+            {canChooseAudioOutput && (
+              <button className={`call-btn ${call.sinkId && call.sinkId !== 'default' ? 'on' : ''}`} onClick={openOutputs} aria-label="Audio output" title="Speaker / earpiece / headset">
+                <IconSpeaker />
+              </button>
+            )}
+            {call.video ? (
+              <button
+                className={`call-btn ${call.cameraOff ? 'on' : ''}`}
+                onClick={act(() => calls.toggleCamera())}
+                aria-label={call.cameraOff ? 'Turn camera on' : 'Turn camera off'}
+                aria-pressed={call.cameraOff}
+              >
+                {call.cameraOff ? <IconVideoOff /> : <IconVideo />}
+              </button>
+            ) : (
+              state === 'active' && (
+                <button className="call-btn" onClick={act(() => calls.enableVideo())} aria-label="Switch to video" title="Turn your camera on">
+                  <IconVideo />
                 </button>
-                <button className="call-btn" onClick={() => calls.switchCamera()} aria-label="Switch camera">
-                  <IconSwitchCamera />
-                </button>
-              </>
+              )
+            )}
+            {call.video && hasCamera && (
+              <button className="call-btn" onClick={() => calls.switchCamera()} aria-label="Switch camera">
+                <IconSwitchCamera />
+              </button>
             )}
             <button className="call-btn decline" onClick={() => calls.hangup()} aria-label="End call">
               <IconHangup />

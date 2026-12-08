@@ -9,8 +9,19 @@ import { api } from './api'
 const RING_TIMEOUT_MS = 45_000
 const OFFER_RESEND_MS = 4_000
 const GATHER_TIMEOUT_MS = 3_500
-const DISCONNECT_GRACE_MS = 12_000
+const RECONNECT_GRACE_MS = 30_000 // how long a dropped call keeps trying to reconnect before giving up
+const RESTART_EVERY_MS = 5_000 // ICE restart attempts while reconnecting
+const RENEG_TIMEOUT_MS = 10_000
 const ENDED_SCREEN_MS = 1_800
+const WAITING_NOTICE_MS = 8_000
+
+/** Quick replies offered when declining a call. */
+export const QUICK_REPLIES = [
+  'Can’t talk now. What’s up?',
+  'I’ll call you right back.',
+  'I’ll call you later.',
+  'Can’t talk now. Call me later?',
+]
 
 function mediaError(e, video) {
   if (e?.name === 'NotAllowedError' || e?.name === 'SecurityError')
@@ -21,14 +32,13 @@ function mediaError(e, video) {
   return new Error('Could not start the call on this device.')
 }
 
+const AUDIO = { echoCancellation: true, noiseSuppression: true, autoGainControl: true }
+const videoConstraints = (facing) => ({ facingMode: facing, width: { ideal: 1280 }, height: { ideal: 720 } })
+
 async function getMedia(video, facing = 'user') {
   if (!navigator.mediaDevices?.getUserMedia) throw new Error('Calls are not supported in this browser.')
-  const audio = { echoCancellation: true, noiseSuppression: true, autoGainControl: true }
   try {
-    return await navigator.mediaDevices.getUserMedia({
-      audio,
-      video: video ? { facingMode: facing, width: { ideal: 1280 }, height: { ideal: 720 } } : false,
-    })
+    return await navigator.mediaDevices.getUserMedia({ audio: AUDIO, video: video ? videoConstraints(facing) : false })
   } catch (e) {
     throw mediaError(e, video)
   }
@@ -49,9 +59,13 @@ function gathered(pc) {
   })
 }
 
+/** True when the browser can choose where call audio plays (speaker, earpiece, headset…). */
+export const canChooseAudioOutput = typeof HTMLMediaElement !== 'undefined' && 'setSinkId' in HTMLMediaElement.prototype
+
 /**
  * call.state: 'outgoing' (setting up) → 'ringing' (their phone rings) → 'connecting' → 'active' → 'ended'
  *             'incoming' (we are being called) → 'connecting' → 'active' → 'ended'
+ * While active, call.reconnecting is true when the network dropped and the call is trying to recover.
  */
 export class CallManager extends EventTarget {
   constructor(client) {
@@ -83,32 +97,157 @@ export class CallManager extends EventTarget {
     call.remoteStream = new MediaStream()
     pc.ontrack = (e) => {
       if (!call.remoteStream.getTracks().includes(e.track)) call.remoteStream.addTrack(e.track)
+      // A video track only counts once pictures actually arrive (see CallScreen).
+      e.track.onunmute = () => this._emit()
+      e.track.onmute = () => this._emit()
       this._emit()
     }
     const onState = () => {
       if (this.call !== call || call.state === 'ended') return
       const s = pc.connectionState || pc.iceConnectionState
       if (s === 'connected' || s === 'completed') {
-        clearTimeout(call.disconnectTimer)
-        call.reconnecting = false
+        this._recovered(call)
         if (call.state !== 'active') {
           call.state = 'active'
           call.connectedAt = Date.now()
         }
         this._emit()
-      } else if (s === 'disconnected') {
-        call.reconnecting = true
-        this._emit()
-        clearTimeout(call.disconnectTimer)
-        call.disconnectTimer = setTimeout(() => this._end(call, 'failed', { tell: true }), DISCONNECT_GRACE_MS)
-      } else if (s === 'failed') {
-        this._end(call, 'failed', { tell: true })
+      } else if (s === 'disconnected' || s === 'failed') {
+        this._lostConnection(call)
       }
     }
     pc.onconnectionstatechange = onState
     pc.oniceconnectionstatechange = onState
     for (const track of call.localStream.getTracks()) pc.addTrack(track, call.localStream)
     return pc
+  }
+
+  // ---------- reconnecting (network changes, Wi-Fi ↔ mobile data) ----------
+
+  _lostConnection(call) {
+    if (!call.connectedAt) {
+      // Never connected: nothing to recover.
+      if (call.pc?.connectionState === 'failed') this._end(call, 'failed', { tell: true })
+      return
+    }
+    if (!call.reconnecting) {
+      call.reconnecting = true
+      call.reconnectDeadline = setTimeout(() => this._end(call, 'failed', { tell: true }), RECONNECT_GRACE_MS)
+      this._emit()
+    }
+    this._scheduleRestart(call, 1500) // a short blip often recovers by itself
+  }
+
+  _scheduleRestart(call, delay = RESTART_EVERY_MS) {
+    clearTimeout(call.restartTimer)
+    call.restartTimer = setTimeout(() => {
+      if (this.call !== call || !call.reconnecting || call.state === 'ended') return
+      this._restartIce(call)
+      this._scheduleRestart(call)
+    }, delay)
+  }
+
+  /** The caller restarts ICE (new network paths); the person called asks the caller to do it. */
+  _restartIce(call) {
+    if (call.dir === 'out') this._renegotiate(call, { iceRestart: true })
+    else this.client.sendSignal(call.peerId, { t: 'restart', cid: call.id }).catch(() => {})
+  }
+
+  _recovered(call) {
+    clearTimeout(call.reconnectDeadline)
+    clearTimeout(call.restartTimer)
+    call.reconnecting = false
+  }
+
+  /** The chat connection or the network came back: retry a dropped call right away. */
+  onNetworkBack() {
+    const c = this.call
+    if (c?.reconnecting && c.state !== 'ended') this._restartIce(c)
+  }
+
+  // ---------- renegotiation (adding video, ICE restarts) ----------
+
+  /**
+   * Sends a new offer for the running call. If both phones start one at the same moment,
+   * the person who was called ("polite") gives way and the caller's offer wins.
+   */
+  async _renegotiate(call, { iceRestart = false } = {}) {
+    const pc = call.pc
+    if (!pc || call.state === 'ended' || this.call !== call) return
+    if (call.negotiating || pc.signalingState !== 'stable') {
+      call.renegPending = true
+      call.renegIceRestart ||= iceRestart
+      return
+    }
+    call.negotiating = true
+    try {
+      const offer = await pc.createOffer({ iceRestart })
+      if (pc.signalingState !== 'stable') throw new Error('glare')
+      await pc.setLocalDescription(offer)
+      await gathered(pc)
+      if (call.state === 'ended' || pc.signalingState !== 'have-local-offer') throw new Error('superseded')
+      clearTimeout(call.renegTimer)
+      call.renegTimer = setTimeout(() => this._renegotiationFailed(call), RENEG_TIMEOUT_MS)
+      await this.client.sendSignal(call.peerId, { t: 'reneg', cid: call.id, sdp: pc.localDescription.sdp, video: call.video })
+    } catch {
+      this._renegotiationFailed(call)
+    }
+  }
+
+  async _renegotiationFailed(call) {
+    clearTimeout(call.renegTimer)
+    if (call.pc?.signalingState === 'have-local-offer') await call.pc.setLocalDescription({ type: 'rollback' }).catch(() => {})
+    call.negotiating = false
+    // While reconnecting, the restart timer tries again; anything else (video) is retried once now.
+    if (call.renegPending && !call.reconnecting) this._runPending(call)
+  }
+
+  _runPending(call) {
+    if (!call.renegPending) return
+    const iceRestart = call.renegIceRestart
+    call.renegPending = false
+    call.renegIceRestart = false
+    this._renegotiate(call, { iceRestart })
+  }
+
+  async _onRenegOffer(call, body) {
+    const pc = call.pc
+    if (!pc || typeof body.sdp !== 'string' || body.sdp.length > 30_000) return
+    if (pc.signalingState !== 'stable') {
+      if (call.dir === 'out') return // impolite: our own offer wins, theirs is ignored
+      await pc.setLocalDescription({ type: 'rollback' }).catch(() => {})
+      clearTimeout(call.renegTimer)
+      call.negotiating = false
+      call.renegPending = true // send ours again afterwards
+    }
+    try {
+      await pc.setRemoteDescription({ type: 'offer', sdp: body.sdp })
+      if (body.video && !call.video) {
+        // They turned their camera on: this becomes a video call. Our own camera stays off until we choose.
+        call.video = true
+        call.cameraOff = !call.localStream.getVideoTracks().length || call.cameraOff
+      }
+      await pc.setLocalDescription(await pc.createAnswer())
+      await gathered(pc)
+      await this.client.sendSignal(call.peerId, { t: 'reneg-answer', cid: call.id, sdp: pc.localDescription.sdp })
+      this._emit()
+    } catch (e) {
+      console.warn('Renegotiation failed', e)
+    }
+    this._runPending(call)
+  }
+
+  async _onRenegAnswer(call, body) {
+    const pc = call.pc
+    if (!pc || pc.signalingState !== 'have-local-offer' || typeof body.sdp !== 'string' || body.sdp.length > 30_000) return
+    clearTimeout(call.renegTimer)
+    try {
+      await pc.setRemoteDescription({ type: 'answer', sdp: body.sdp })
+    } catch (e) {
+      console.warn('Renegotiation answer rejected', e)
+    }
+    call.negotiating = false
+    this._runPending(call)
   }
 
   // ---------- outgoing ----------
@@ -182,6 +321,14 @@ export class CallManager extends EventTarget {
     if (this.call?.state === 'incoming') this._end(this.call, 'declined', { tell: true })
   }
 
+  /** Declines the call and sends the caller a short text message instead. */
+  async declineWithMessage(text) {
+    const call = this.call
+    if (call?.state !== 'incoming') return
+    this._end(call, 'declined', { tell: true })
+    await this.client.sendText(call.peerId, text)
+  }
+
   hangup() {
     if (!this.call || this.call.state === 'ended') return
     const c = this.call
@@ -198,14 +345,49 @@ export class CallManager extends EventTarget {
     this._emit()
   }
 
-  toggleCamera() {
+  async toggleCamera() {
     const c = this.call
-    if (!c?.localStream || !c.video) return
-    const tracks = c.localStream.getVideoTracks()
-    if (!tracks.length) return
+    if (!c?.localStream) return
+    const tracks = c.localStream.getVideoTracks().filter((t) => t.readyState === 'live')
+    if (!tracks.length) return this.enableVideo() // no camera yet (voice call, or joined without one)
     c.cameraOff = !c.cameraOff
     tracks.forEach((t) => (t.enabled = !c.cameraOff))
     this._emit()
+  }
+
+  /** Turns the camera on during a call: a voice call becomes a video call on both phones. */
+  async enableVideo() {
+    const c = this.call
+    if (!c?.pc || c.state !== 'active') return
+    const existing = c.localStream.getVideoTracks().find((t) => t.readyState === 'live')
+    if (existing) {
+      existing.enabled = true
+      c.cameraOff = false
+      c.video = true
+      this._emit()
+      return
+    }
+    let track
+    try {
+      const s = await navigator.mediaDevices.getUserMedia({ video: videoConstraints(c.facing) })
+      track = s.getVideoTracks()[0]
+    } catch (e) {
+      throw mediaError(e, true)
+    }
+    if (this.call !== c || c.state === 'ended') return void track.stop()
+    c.localStream.addTrack(track)
+    // Reuse the video slot the other phone already offered, if there is one; otherwise add a new one.
+    const slot = c.pc.getTransceivers().find((t) => t.receiver.track?.kind === 'video' && !t.sender.track && !t.stopped)
+    if (slot) {
+      await slot.sender.replaceTrack(track)
+      slot.direction = 'sendrecv'
+    } else {
+      c.pc.addTrack(track, c.localStream)
+    }
+    c.video = true
+    c.cameraOff = false
+    this._emit()
+    await this._renegotiate(c)
   }
 
   async switchCamera() {
@@ -228,6 +410,26 @@ export class CallManager extends EventTarget {
     }
   }
 
+  /** Lists the places call audio can play (speaker, earpiece, headsets) – empty if the browser can't choose. */
+  async audioOutputs() {
+    if (!canChooseAudioOutput || !navigator.mediaDevices?.enumerateDevices) return []
+    const devices = await navigator.mediaDevices.enumerateDevices()
+    return devices.filter((d) => d.kind === 'audiooutput' && d.deviceId)
+  }
+
+  setAudioOutput(deviceId) {
+    if (!this.call) return
+    this.call.sinkId = deviceId
+    this._emit()
+  }
+
+  /** Shows the call as a small bubble, so you can keep using the app during the call. */
+  setMinimized(minimized) {
+    if (!this.call) return
+    this.call.minimized = minimized
+    this._emit()
+  }
+
   // ---------- signals from the other phone ----------
 
   onSignal(from, body) {
@@ -239,10 +441,11 @@ export class CallManager extends EventTarget {
       if (typeof body.sdp !== 'string' || body.sdp.length > 30_000) return
       if (c?.id === cid || this._endedIds.has(cid)) return // re-sent offer we already have / already ended
       if (c) {
-        // Busy: tell them, and note the missed call.
+        // Busy: tell them, note the missed call, and show "X is calling" on our call screen.
         this.client.sendSignal(from, { t: 'end', cid, r: 'busy' }).catch(() => {})
         this._endedIds.add(cid)
-        this.client.addCallLog(from, { dir: 'in', video: !!body.video, result: 'missed' })
+        this.client.addCallLog(from, { id: cid, dir: 'in', video: !!body.video, result: 'missed' })
+        this._showWaiting(c, from)
         return
       }
       const call = { id: cid, peerId: from, video: !!body.video, dir: 'in', state: 'incoming', offerSdp: body.sdp, startedAt: Date.now(), muted: false, cameraOff: false, facing: 'user' }
@@ -258,6 +461,7 @@ export class CallManager extends EventTarget {
 
     if (body.t === 'ringing' && c.state === 'outgoing') {
       c.state = 'ringing'
+      c.peerRang = true
       this._emit()
     } else if (body.t === 'answer' && c.dir === 'out' && (c.state === 'outgoing' || c.state === 'ringing')) {
       if (typeof body.sdp !== 'string' || body.sdp.length > 30_000) return
@@ -266,6 +470,12 @@ export class CallManager extends EventTarget {
       c.state = 'connecting'
       this._emit()
       c.pc.setRemoteDescription({ type: 'answer', sdp: body.sdp }).catch(() => this._end(c, 'failed', { tell: true }))
+    } else if (body.t === 'reneg' && c.connectedAt) {
+      this._onRenegOffer(c, body)
+    } else if (body.t === 'reneg-answer') {
+      this._onRenegAnswer(c, body)
+    } else if (body.t === 'restart' && c.dir === 'out' && c.connectedAt) {
+      this._renegotiate(c, { iceRestart: true })
     } else if (body.t === 'end') {
       const r = body.r
       let result
@@ -274,6 +484,28 @@ export class CallManager extends EventTarget {
       else result = 'missed'
       this._end(c, result, { tell: false })
     }
+  }
+
+  _showWaiting(call, from) {
+    call.waiting = this.client.contacts.get(from)?.name || 'Someone'
+    clearTimeout(call.waitingTimer)
+    call.waitingTimer = setTimeout(() => {
+      call.waiting = null
+      this._emit()
+    }, WAITING_NOTICE_MS)
+    this._emit()
+  }
+
+  /**
+   * The caller tells us about a call we never saw (our app was closed or offline). This arrives as a
+   * stored message, so it also reaches a phone that comes online later.
+   */
+  async onRemoteMissed(from, body) {
+    const cid = typeof body.cid === 'string' ? body.cid.slice(0, 64) : null
+    if (!cid || this.call?.id === cid) return
+    const ts = Math.min(Number(body.ts) || Date.now(), Date.now())
+    const logged = await this.client.addCallLog(from, { id: cid, dir: 'in', video: !!body.video, result: 'missed', ts })
+    if (logged) this._notifyMissed(from, !!body.video)
   }
 
   async _notifyIncoming(call) {
@@ -290,6 +522,25 @@ export class CallManager extends EventTarget {
     })
   }
 
+  /** "Missed call from X" with a Call back button (replaces the "Incoming call" notification). */
+  async _notifyMissed(peerId, video) {
+    if (document.visibilityState === 'visible') return
+    if (typeof Notification === 'undefined' || Notification.permission !== 'granted') return
+    const name = this.client.contacts.get(peerId)?.name || 'Someone'
+    const reg = await navigator.serviceWorker?.getRegistration()
+    reg?.showNotification('PrivateChat', {
+      body: `Missed ${video ? 'video' : 'voice'} call from ${name}`,
+      tag: `call-${peerId}`,
+      renotify: true,
+      icon: '/icons/icon-192.png',
+      data: { peerId, call: video ? 'video' : 'voice' },
+      actions: [
+        { action: 'call', title: 'Call back' },
+        { action: 'open', title: 'Message' },
+      ],
+    })
+  }
+
   // ---------- ending ----------
 
   _end(call, result, { tell, log = true }) {
@@ -297,9 +548,17 @@ export class CallManager extends EventTarget {
     const reason = { completed: 'ended', cancelled: 'cancelled', declined: 'declined', 'no-answer': 'cancelled', failed: 'failed' }[result] || 'ended'
     if (tell) this.client.sendSignal(call.peerId, { t: 'end', cid: call.id, r: reason }).catch(() => {})
 
+    // Their phone never got the call (app closed / offline): leave a "missed call" note for when it's back.
+    if (call.dir === 'out' && !call.connectedAt && !call.peerRang && (result === 'no-answer' || result === 'cancelled') && call.offer) {
+      this.client.queueControl(call.peerId, { t: 'missed', cid: call.id, video: call.video, ts: call.startedAt }).catch(() => {})
+    }
+
     clearInterval(call.resendTimer)
     clearTimeout(call.ringTimer)
-    clearTimeout(call.disconnectTimer)
+    clearTimeout(call.reconnectDeadline)
+    clearTimeout(call.restartTimer)
+    clearTimeout(call.renegTimer)
+    clearTimeout(call.waitingTimer)
     call.localStream?.getTracks().forEach((t) => t.stop())
     call.pc?.close()
     this._endedIds.add(call.id)
@@ -308,7 +567,9 @@ export class CallManager extends EventTarget {
     call.state = 'ended'
     call.result = result
     call.duration = duration
-    if (log) this.client.addCallLog(call.peerId, { dir: call.dir, video: call.video, result, duration, ts: call.startedAt })
+    call.reconnecting = false
+    if (log) this.client.addCallLog(call.peerId, { id: call.id, dir: call.dir, video: call.video, result, duration, ts: call.startedAt })
+    if (call.dir === 'in' && result === 'missed') this._notifyMissed(call.peerId, call.video)
     this._emit()
 
     // Show "Call ended" briefly, then close the call screen.

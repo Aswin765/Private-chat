@@ -84,12 +84,15 @@ self.addEventListener('push', (event) => {
 self.addEventListener('notificationclick', (event) => {
   event.notification.close()
   const peerId = event.notification.data?.peerId
-  const target = peerId ? `/?chat=${encodeURIComponent(peerId)}` : '/'
+  // "Call back" on a missed-call notification: open the chat and start the call.
+  const call = event.action === 'call' ? event.notification.data?.call || 'voice' : undefined
+  let target = peerId ? `/?chat=${encodeURIComponent(peerId)}` : '/'
+  if (peerId && call) target += `&call=${call}`
   event.waitUntil(
     self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then((clients) => {
       const existing = clients.find((c) => new URL(c.url).origin === self.location.origin)
       if (existing) {
-        existing.postMessage({ type: 'open-chat', peerId })
+        existing.postMessage({ type: 'open-chat', peerId, call })
         return existing.focus()
       }
       return self.clients.openWindow(target)

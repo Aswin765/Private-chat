@@ -28,6 +28,32 @@ function beep(ac, freqs, start, length, volume) {
   }
 }
 
+/**
+ * Plays a short one-off call sound:
+ *   'connected' – rising chirp when the call connects
+ *   'ended'     – falling tones when the call ends
+ *   'busy'      – the "engaged" beeps when the other person is on another call
+ *   'drop'      – a soft double beep when the connection drops and the call starts reconnecting
+ */
+export function playOnce(kind) {
+  const ac = audioContext()
+  if (!ac) return
+  const t = ac.currentTime + 0.03
+  if (kind === 'connected') {
+    beep(ac, [660], t, 0.12, 0.12)
+    beep(ac, [990], t + 0.14, 0.16, 0.12)
+  } else if (kind === 'ended') {
+    beep(ac, [880], t, 0.14, 0.1)
+    beep(ac, [660], t + 0.17, 0.14, 0.1)
+    beep(ac, [440], t + 0.34, 0.22, 0.1)
+  } else if (kind === 'busy') {
+    for (let i = 0; i < 4; i++) beep(ac, [480, 620], t + i * 0.5, 0.25, 0.08)
+  } else if (kind === 'drop') {
+    beep(ac, [520], t, 0.1, 0.08)
+    beep(ac, [520], t + 0.18, 0.1, 0.08)
+  }
+}
+
 /** Starts a looping tone; returns a function that stops it. */
 export function playTone(kind) {
   const ac = audioContext()

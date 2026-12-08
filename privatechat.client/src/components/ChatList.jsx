@@ -1,9 +1,11 @@
 import { useEffect, useMemo, useState } from 'react'
 import Avatar from './Avatar'
+import CallHistory from './CallHistory'
 import { IconMenu, IconSearch, Ticks } from './Icons'
 import { formatListTime } from '../lib/format'
 
 export default function ChatList({ client, version, me, activePeer, onOpen, onOpenMenu, connectionState }) {
+  const [tab, setTab] = useState('chats')
   const [chats, setChats] = useState([])
   const [query, setQuery] = useState('')
   const [lastStatus, setLastStatus] = useState({})
@@ -87,6 +89,19 @@ export default function ChatList({ client, version, me, activePeer, onOpen, onOp
         </button>
       </header>
 
+      <div className="tabs" role="tablist" aria-label="Chats or calls">
+        <button role="tab" aria-selected={tab === 'chats'} className={tab === 'chats' ? 'active' : ''} onClick={() => setTab('chats')}>
+          Chats
+        </button>
+        <button role="tab" aria-selected={tab === 'calls'} className={tab === 'calls' ? 'active' : ''} onClick={() => setTab('calls')}>
+          Calls
+        </button>
+      </div>
+
+      {tab === 'calls' ? (
+        <CallHistory client={client} version={version} onOpen={onOpen} />
+      ) : (
+        <>
       <div className="search">
         <IconSearch />
         <input placeholder="Search contacts" value={query} onChange={(e) => setQuery(e.target.value)} aria-label="Search contacts" />
@@ -102,6 +117,8 @@ export default function ChatList({ client, version, me, activePeer, onOpen, onOp
           </li>
         )}
       </ul>
+        </>
+      )}
     </aside>
   )
 }

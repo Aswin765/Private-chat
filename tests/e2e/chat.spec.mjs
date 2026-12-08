@@ -228,6 +228,100 @@ test.describe.serial('PrivateChat', () => {
     await expect(b.locator('.call-log').last()).toContainText('Declined voice call')
   })
 
+  test('voice call: switch to video, minimise while chatting, audio output', async () => {
+    const a = alice.page
+    const b = bob.page
+
+    await a.getByLabel('Voice call').click()
+    await b.getByLabel('Accept').click()
+    await expect(a.locator('.call-status')).toHaveText(/^\d+:\d\d$/, { timeout: 30_000 })
+
+    // Alice turns her camera on: Bob now sees her video, and can turn his own camera on.
+    await a.getByLabel('Switch to video').click()
+    await expect(b.locator('.call-screen.with-video')).toBeVisible({ timeout: 20_000 })
+    await expect.poll(() => b.evaluate(() => document.querySelector('.remote-video')?.videoWidth || 0), { timeout: 20_000 }).toBeGreaterThan(0)
+    await expect(a.locator('.local-video')).toBeVisible()
+    await b.getByLabel('Turn camera on').click()
+    await expect(a.locator('.call-screen.with-video')).toBeVisible({ timeout: 20_000 })
+    await expect.poll(() => a.evaluate(() => document.querySelector('.remote-video')?.videoWidth || 0), { timeout: 20_000 }).toBeGreaterThan(0)
+    await expect(b.getByLabel('Turn camera off')).toBeVisible()
+
+    // Audio output: a list of outputs, or a clear message when the browser can't switch.
+    await a.getByLabel('Audio output').click()
+    await expect(a.locator('.call-sheet, .call-error')).toBeVisible()
+    if (await a.locator('.call-sheet').isVisible()) await a.locator('.call-sheet').getByText('Cancel').click()
+
+    // Minimise: a bubble replaces the call screen and Alice can keep chatting during the call.
+    await a.getByLabel('Minimise call').click()
+    await expect(a.locator('.call-bubble')).toBeVisible()
+    await expect(a.locator('.call-screen')).toHaveCount(0)
+    await expect(a.locator('.call-bubble .call-status')).toHaveText(/^\d+:\d\d$/)
+    await send(a, 'typing during the call')
+    await expect(row(b, 'typing during the call')).toBeAttached()
+    await a.getByLabel('Return to call').click()
+    await expect(a.locator('.call-screen')).toBeVisible()
+
+    await a.getByLabel('Minimise call').click()
+    await a.locator('.call-bubble').getByLabel('End call').click()
+    await expect(b.locator('.call-screen')).toHaveCount(0, { timeout: 15_000 })
+    await expect(a.locator('.call-bubble')).toHaveCount(0, { timeout: 15_000 })
+    await expect(a.locator('.call-log').last()).toContainText('Video call ·')
+  })
+
+  test('decline with a quick message', async () => {
+    const a = alice.page
+    const b = bob.page
+
+    await a.getByLabel('Voice call').click()
+    await expect(b.locator('.call-status')).toHaveText('Incoming voice call')
+    await b.getByLabel('Reply with a message').click()
+    await b.locator('.call-sheet').getByText('I’ll call you right back.').click()
+    await expect(a.locator('.call-status')).toHaveText('Call declined')
+    await expect(row(a, 'I’ll call you right back.')).toBeVisible()
+  })
+
+  test('calls tab lists the history and redials', async () => {
+    const a = alice.page
+    const b = bob.page
+
+    await a.getByRole('tab', { name: 'Calls' }).click()
+    const history = a.locator('.call-history')
+    await expect(history.locator('.call-history-row').first()).toContainText('Bob')
+    await expect(history).toContainText('Video call ·')
+    await expect(history).toContainText('Voice call declined')
+
+    await history.locator('.call-history-row').first().getByLabel(/call Bob$/).click()
+    await expect(b.locator('.call-status')).toHaveText(/Incoming (voice|video) call/)
+    await b.getByLabel('Decline').click()
+    await expect(a.locator('.call-screen')).toHaveCount(0, { timeout: 15_000 })
+
+    await a.getByRole('tab', { name: 'Chats' }).click()
+    await expect(a.locator('.chat-row', { hasText: 'Bob' })).toBeVisible()
+  })
+
+  test('a call missed while the app was closed shows up when it opens', async () => {
+    const a = alice.page
+
+    // Bob closes the app.
+    await bob.page.close()
+    await a.waitForTimeout(1500)
+
+    await a.getByLabel('Voice call').click()
+    await expect(a.locator('.call-status')).toHaveText(/Calling/)
+    await a.waitForTimeout(1500)
+    await a.getByLabel('End call').click()
+    await expect(a.locator('.call-screen')).toHaveCount(0, { timeout: 15_000 })
+
+    // Bob opens the app again: the missed call is in his chat.
+    const page = await bob.ctx.newPage()
+    page.on('pageerror', (e) => pageErrors.push(`Bob: ${e.message}`))
+    await page.goto(APP)
+    await expect(page.locator('.conn-connected')).toBeVisible({ timeout: 60_000 })
+    bob.page = page
+    await openChat(page, 'Alice')
+    await expect(page.locator('.call-log').last()).toContainText('Missed voice call', { timeout: 20_000 })
+  })
+
   test('files and voice messages', async () => {
     const a = alice.page
     const b = bob.page
