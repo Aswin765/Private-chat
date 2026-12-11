@@ -67,9 +67,15 @@ export class ChatClient extends EventTarget {
       this.ensureConnected()
       this.calls?.onNetworkBack()
     }
-    this._onVisible = () => document.visibilityState === 'visible' && this.ensureConnected()
+    this._onVisible = () => {
+      this._reportActive()
+      if (document.visibilityState === 'visible') this.ensureConnected()
+    }
+    // Leaving the app: tell the server right away, so new messages and calls arrive as push notifications.
+    this._onHide = () => this._reportActive(false)
     window.addEventListener('online', this._onOnline)
     window.addEventListener('pageshow', this._onOnline)
+    window.addEventListener('pagehide', this._onHide)
     document.addEventListener('visibilitychange', this._onVisible)
 
     // Contacts are already loaded from this phone's storage, so connect straight away;
@@ -142,6 +148,7 @@ export class ChatClient extends EventTarget {
     this.location?.pause()
     window.removeEventListener('online', this._onOnline)
     window.removeEventListener('pageshow', this._onOnline)
+    window.removeEventListener('pagehide', this._onHide)
     document.removeEventListener('visibilitychange', this._onVisible)
     await this.connection?.stop().catch(() => {})
     this.db?.close()
@@ -209,7 +216,17 @@ export class ChatClient extends EventTarget {
     await this._connect()
   }
 
+  /**
+   * Tells the server whether this app is open on screen. While it isn't, the server sends push
+   * notifications for new messages and calls even though the connection is still open.
+   */
+  _reportActive(active = document.visibilityState === 'visible') {
+    if (this.connection?.state !== 'Connected') return
+    this.connection.invoke('SetActive', active).catch(() => {})
+  }
+
   async _afterConnect() {
+    this._reportActive()
     try {
       // Messages first: deliver what's waiting and send what's queued, in parallel with the refreshes.
       const online = this.connection.invoke('Online').then((ids) => {
@@ -760,7 +777,7 @@ export class ChatClient extends EventTarget {
   async sendSignal(peerId, body, { ring = false } = {}) {
     if (this.connection?.state !== 'Connected') throw new Error('You are offline.')
     const key = await this._sharedKey(peerId)
-    if (!key) throw new Error('This contact hasn’t finished setting up PrivateChat yet.')
+    if (!key) throw new Error('This contact hasn’t finished setting up The One yet.')
     const payload = await encryptJson(key, body, `${this.me.id}>${peerId}`)
     return this.connection.invoke('Signal', { to: peerId, payload, ring })
   }
@@ -1021,7 +1038,7 @@ export class ChatClient extends EventTarget {
     if (document.visibilityState === 'visible') return
     if (typeof Notification === 'undefined' || Notification.permission !== 'granted') return
     const reg = await navigator.serviceWorker?.getRegistration()
-    const name = this.contacts.get(peerId)?.name || 'PrivateChat'
+    const name = this.contacts.get(peerId)?.name || 'The One'
     const text =
       body.t === 'file' ? '📎 Attachment' : body.t === 'location' ? '📍 Location' : body.t === 'locreq' ? '📍 Wants to see your location' : body.text
     reg?.showNotification(name, { body: text?.slice(0, 120), tag: peerId, icon: '/icons/icon-192.png', data: { peerId } })

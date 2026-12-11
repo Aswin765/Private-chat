@@ -63,7 +63,7 @@ export default function ChatList({ client, version, me, activePeer, onOpen, onOp
                     {chat.lastText}
                   </>
                 ) : (
-                  <span className="muted">{c.publicKey ? c.email : 'Hasn’t opened PrivateChat yet'}</span>
+                  <span className="muted">{c.publicKey ? c.email : 'Hasn’t opened The One yet'}</span>
                 )}
               </span>
               {chat?.unread > 0 && <span className="badge">{chat.unread}</span>}
@@ -79,7 +79,7 @@ export default function ChatList({ client, version, me, activePeer, onOpen, onOp
       <header className="bar">
         <Avatar user={me} size={38} />
         <div className="bar-title">
-          <strong>PrivateChat</strong>
+          <strong>The One</strong>
           <span className={`conn conn-${connectionState}`}>
             {connectionState === 'connected' ? 'Connected' : connectionState === 'connecting' ? 'Connecting…' : 'Offline – messages will be queued'}
           </span>

@@ -1,4 +1,6 @@
-# PrivateChat
+# The One
+
+> The folder and project names (`PrivateChat.API`, `privatechat.client`) keep the original name so existing deployments (Render, Netlify) and stored data keep working.
 
 A private, end-to-end encrypted chat app (WhatsApp-style) for a small group of approved Gmail accounts.
 
@@ -33,7 +35,7 @@ A private, end-to-end encrypted chat app (WhatsApp-style) for a small group of a
 
 ## 1. Create a Google OAuth Client ID (free)
 
-1. Go to <https://console.cloud.google.com/> → create a project (e.g. "PrivateChat").
+1. Go to <https://console.cloud.google.com/> → create a project (e.g. "The One").
 2. **APIs & Services → OAuth consent screen**: choose *External*, fill in app name + your email, save.
    While the app is in *Testing* mode, add every friend's Gmail under **Test users** (or click *Publish app*.
    Only basic profile/email scopes are used, so no Google review is needed).
@@ -153,7 +155,7 @@ Get free TURN credentials (e.g. metered.ca "Open Relay", or any TURN provider / 
 | `Rtc__TurnCredential` | from your provider (secret) |
 
 **Limitations of a web app:**
-- Live location only updates while PrivateChat is open on screen (phones pause GPS for background web apps).
+- Live location only updates while The One is open on screen (phones pause GPS for background web apps).
 - Incoming calls ring when the app is open; when it's closed you get an "Incoming call" notification
   (if notifications are on) and the call rings once you open the app (within ~45 s).
 - Map images come from OpenStreetMap, which therefore sees which map area is being viewed (not who or why).

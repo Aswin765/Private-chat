@@ -3,6 +3,7 @@ import { openDB } from 'idb'
 
 export async function openLocalDb(userId) {
   // A separate database per account, so two people sharing a browser never see each other's chats.
+  // Keep this name as it is (the app's old name): changing it would lose the chat history and keys on every phone.
   return openDB(`privatechat-${userId}`, 3, {
     upgrade(db, oldVersion) {
       if (oldVersion < 1) {

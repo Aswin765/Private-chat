@@ -1,6 +1,6 @@
 # privatechat.client
 
-React PWA for PrivateChat. See the main [README](../README.md) for setup and deployment.
+React PWA for The One. See the main [README](../README.md) for setup and deployment.
 
 ```bash
 npm install

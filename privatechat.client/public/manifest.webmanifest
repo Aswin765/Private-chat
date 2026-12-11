@@ -1,6 +1,6 @@
 {
-  "name": "PrivateChat",
-  "short_name": "PrivateChat",
+  "name": "The One",
+  "short_name": "The One",
   "description": "Private, end-to-end encrypted chat",
   "start_url": "/",
   "scope": "/",

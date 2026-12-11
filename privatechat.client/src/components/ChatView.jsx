@@ -475,7 +475,7 @@ export default function ChatView({ client, version, peerId, onBack, onInfo, onOp
         )}
         {!peer.publicKey && (
           <div className="sys-msg">
-            <span>{peer.name} hasn’t finished setting up PrivateChat. Your messages will be sent automatically once they open the app.</span>
+            <span>{peer.name} hasn’t finished setting up The One. Your messages will be sent automatically once they open the app.</span>
           </div>
         )}
 

@@ -1,6 +1,6 @@
-/* PrivateChat service worker: offline app shell + push notifications.
+/* The One service worker: offline app shell + push notifications.
    Chat data is NOT cached here – it lives encrypted-in-transit / in IndexedDB only. */
-const CACHE = 'privatechat-shell-v2'
+const CACHE = 'theone-shell-v3'
 const SHELL = ['/', '/index.html', '/manifest.webmanifest', '/icons/icon-192.png', '/icons/icon-512.png']
 
 self.addEventListener('install', (event) => {
@@ -54,32 +54,45 @@ self.addEventListener('fetch', (event) => {
 })
 
 self.addEventListener('push', (event) => {
-  let data = { title: 'PrivateChat', body: 'New message' }
+  let data = { title: 'The One', body: 'New message' }
   try {
     data = { ...data, ...event.data.json() }
   } catch {
     /* ignore malformed payload */
   }
-
-  event.waitUntil(
-    self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then((clients) => {
-      // App already open and visible – it shows the message itself.
-      if (clients.some((c) => c.visibilityState === 'visible')) return
-      const isCall = data.kind === 'call'
-      return self.registration.showNotification(data.title, {
-        body: data.body,
-        tag: data.tag || 'privatechat',
-        renotify: true,
-        icon: '/icons/icon-192.png',
-        badge: '/icons/icon-192.png',
-        // A call keeps ringing on screen until tapped; opening the app picks up the call.
-        requireInteraction: isCall,
-        vibrate: isCall ? [400, 200, 400, 200, 400] : undefined,
-        data: { peerId: data.peerId || data.tag },
-      })
-    }),
-  )
+  event.waitUntil(showPush(data))
 })
+
+async function showPush(data) {
+  const clients = await self.clients.matchAll({ type: 'window', includeUncontrolled: true })
+  // App already open and visible – it shows the message / rings itself.
+  if (clients.some((c) => c.visibilityState === 'visible')) return
+
+  const isCall = data.kind === 'call'
+  const tag = data.tag || 'theone'
+  let body = data.body
+  let renotify = true
+  if (!isCall) {
+    // The app (running in the background) may already have shown this message with its text –
+    // keep that text rather than replacing it with the server's generic "New message from …".
+    const [existing] = await self.registration.getNotifications({ tag })
+    if (existing && Date.now() - (existing.timestamp || 0) < 15_000) {
+      body = existing.body
+      renotify = false
+    }
+  }
+  return self.registration.showNotification(data.title, {
+    body,
+    tag,
+    renotify,
+    icon: '/icons/icon-192.png',
+    badge: '/icons/icon-192.png',
+    // A call keeps ringing on screen until tapped; opening the app picks up the call.
+    requireInteraction: isCall,
+    vibrate: isCall ? [400, 200, 400, 200, 400, 200, 400] : [200, 100, 200],
+    data: { peerId: data.peerId || data.tag },
+  })
+}
 
 self.addEventListener('notificationclick', (event) => {
   event.notification.close()

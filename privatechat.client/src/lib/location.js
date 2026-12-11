@@ -183,7 +183,7 @@ export class LiveLocation {
     if (document.visibilityState === 'visible') return
     if (typeof Notification === 'undefined' || Notification.permission !== 'granted') return
     const reg = await navigator.serviceWorker?.getRegistration()
-    reg?.showNotification('PrivateChat', { body, tag: `loc-${peerId}`, icon: '/icons/icon-192.png', data: { peerId } })
+    reg?.showNotification('The One', { body, tag: `loc-${peerId}`, icon: '/icons/icon-192.png', data: { peerId } })
   }
 
   _watch(msg) {

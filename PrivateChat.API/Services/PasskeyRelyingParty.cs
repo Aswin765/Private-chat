@@ -20,7 +20,7 @@ public sealed class PasskeyRelyingParty
         Fido2 = new Fido2(new Fido2Configuration
         {
             RPID = RpId,
-            RPName = "PrivateChat",
+            RPName = "The One",
             Origins = websiteOrigins.ToHashSet(StringComparer.OrdinalIgnoreCase),
             TimestampDriftTolerance = 300_000,
         });

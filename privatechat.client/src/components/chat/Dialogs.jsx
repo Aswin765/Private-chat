@@ -53,7 +53,7 @@ export function ForwardDialog({ client, count, onForward, onCancel }) {
                 <Avatar user={c} size={40} online={client.online.has(c.id)} />
                 <span className="chat-row-main">
                   <span className="chat-row-name">{c.name}</span>
-                  <span className="muted small">{c.publicKey ? c.email : 'Hasn’t opened PrivateChat yet'}</span>
+                  <span className="muted small">{c.publicKey ? c.email : 'Hasn’t opened The One yet'}</span>
                 </span>
               </button>
             </li>

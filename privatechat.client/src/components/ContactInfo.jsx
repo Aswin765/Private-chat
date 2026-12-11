@@ -79,7 +79,7 @@ export default function ContactInfo({ client, peerId, onClose, onDeleted }) {
             <strong>Let {peer.name} see my location when they ask</strong>
             <p className="muted small">
               {peer.allowLocation
-                ? `Your phone shares your current location automatically when ${peer.name} asks, and notes it in this chat. Only while PrivateChat is open.`
+                ? `Your phone shares your current location automatically when ${peer.name} asks, and notes it in this chat. Only while The One is open.`
                 : `Off: you approve each request from ${peer.name} yourself.`}
             </p>
           </div>

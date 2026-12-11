@@ -254,7 +254,7 @@ export class CallManager extends EventTarget {
 
   async start(peerId, video) {
     if (this.call) throw new Error('You are already in a call.')
-    if (!this.client.contacts.get(peerId)?.publicKey) throw new Error('This contact hasn’t finished setting up PrivateChat yet.')
+    if (!this.client.contacts.get(peerId)?.publicKey) throw new Error('This contact hasn’t finished setting up The One yet.')
     if (this.client.connection?.state !== 'Connected') throw new Error('You are offline. Calls need an internet connection.')
 
     const call = { id: crypto.randomUUID(), peerId, video, dir: 'out', state: 'outgoing', startedAt: Date.now(), muted: false, cameraOff: false, facing: 'user' }
@@ -513,7 +513,7 @@ export class CallManager extends EventTarget {
     if (typeof Notification === 'undefined' || Notification.permission !== 'granted') return
     const name = this.client.contacts.get(call.peerId)?.name || 'Someone'
     const reg = await navigator.serviceWorker?.getRegistration()
-    reg?.showNotification('PrivateChat', {
+    reg?.showNotification('The One', {
       body: `📞 Incoming ${call.video ? 'video' : 'voice'} call from ${name}`,
       tag: `call-${call.peerId}`,
       requireInteraction: true,
@@ -528,7 +528,7 @@ export class CallManager extends EventTarget {
     if (typeof Notification === 'undefined' || Notification.permission !== 'granted') return
     const name = this.client.contacts.get(peerId)?.name || 'Someone'
     const reg = await navigator.serviceWorker?.getRegistration()
-    reg?.showNotification('PrivateChat', {
+    reg?.showNotification('The One', {
       body: `Missed ${video ? 'video' : 'voice'} call from ${name}`,
       tag: `call-${peerId}`,
       renotify: true,

@@ -47,6 +47,7 @@ export async function deriveSharedKey(myPrivateKey, peerJwkString, myId, peerId)
   const hkdfKey = await subtle.importKey('raw', secret, 'HKDF', false, ['deriveKey'])
   const salt = await subtle.digest('SHA-256', enc.encode([myId, peerId].sort().join('|')))
   return subtle.deriveKey(
+    // Keep this label as it is (the app's old name): changing it would make every existing message unreadable.
     { name: 'HKDF', hash: 'SHA-256', salt, info: enc.encode('PrivateChat message key v1') },
     hkdfKey,
     { name: 'AES-GCM', length: 256 },

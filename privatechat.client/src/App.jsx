@@ -9,7 +9,7 @@ import CallScreen from './components/CallScreen'
 import { IconLock } from './components/Icons'
 import { getConfig, getSession, logout, onSessionChange } from './lib/api'
 import { ChatClient } from './lib/chat'
-import { disablePush } from './lib/push'
+import { disablePush, ensurePush } from './lib/push'
 
 export default function App() {
   const [session, setSession] = useState(getSession)
@@ -85,6 +85,12 @@ function ChatApp({ me, config }) {
       c.stop()
     }
   }, [me])
+
+  // Keep this device registered for message and call notifications (only if already allowed).
+  const vapidKey = config?.vapidPublicKey
+  useEffect(() => {
+    if (client) ensurePush(vapidKey)
+  }, [client, vapidKey])
 
   // Tell the engine which chat is open (for read receipts), and mirror it in the URL.
   useEffect(() => {
@@ -172,7 +178,7 @@ function ChatApp({ me, config }) {
         ) : (
           <div className="chat-empty">
             <img src="/icons/icon-192.png" alt="" width="96" height="96" />
-            <h2>PrivateChat</h2>
+            <h2>The One</h2>
             <p className="muted">Pick a contact to start chatting.</p>
             <p className="muted small">
               <IconLock /> End-to-end encrypted

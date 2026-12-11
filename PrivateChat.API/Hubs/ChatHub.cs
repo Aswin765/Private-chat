@@ -41,7 +41,7 @@ public class ChatHub(
 
     public override async Task OnDisconnectedAsync(Exception? exception)
     {
-        if (presence.Disconnected(Me))
+        if (presence.Disconnected(Me, Context.ConnectionId))
         {
             TouchLastSeen();
             await Clients.Others.SendAsync("presence", Me, false, DateTime.UtcNow);
@@ -81,7 +81,9 @@ public class ChatHub(
             : Task.CompletedTask;
         await Task.WhenAll(save, relay);
 
-        if (env.Kind == "msg" && !online)
+        // Push unless the recipient has the app open on screen. "Online" alone is not enough: a phone
+        // with the app in the background keeps its connection for a while but shows nothing.
+        if (env.Kind == "msg" && !presence.IsActive(req.To))
             push.NotifyNewMessage(req.To, Me, senderName);
 
         return new SendResult(env.Id, env.CreatedAt);
@@ -128,10 +130,11 @@ public class ChatHub(
 
         var online = presence.IsOnline(req.To);
         if (online)
-        {
             await Clients.User(req.To.ToString()).SendAsync("signal", Me, req.Payload);
-        }
-        else if (req.Ring)
+
+        // Ring the phone with a push whenever the app isn't open on screen, even if it still holds a
+        // connection: a backgrounded or sleeping phone can't ring by itself.
+        if (req.Ring && !presence.IsActive(req.To))
         {
             var caller = await users.NameAsync(Me);
             if (caller is not null && await users.ExistsAsync(req.To))
@@ -139,6 +142,9 @@ public class ChatHub(
         }
         return online;
     }
+
+    /// <summary>The client reports whether the app is visible on screen (decides whether pushes are needed).</summary>
+    public void SetActive(bool active) => presence.SetActive(Me, Context.ConnectionId, active);
 
     public async Task Typing(Guid to)
     {

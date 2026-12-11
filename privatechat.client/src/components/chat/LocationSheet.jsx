@@ -51,7 +51,7 @@ export default function LocationSheet({ client, peerId, peerName, onDone, onCanc
 
         {error && <p className="warn small">{error}</p>}
         <p className="muted small">
-          End-to-end encrypted. Live location updates only while PrivateChat is open on your screen (a browser limitation) and you
+          End-to-end encrypted. Live location updates only while The One is open on your screen (a browser limitation) and you
           can stop sharing at any time.
         </p>
       </div>

@@ -1,4 +1,4 @@
-# Build & run the PrivateChat API (used by Render's free Docker web service).
+# Build & run The One API (used by Render's free Docker web service).
 FROM mcr.microsoft.com/dotnet/sdk:10.0 AS build
 WORKDIR /src
 COPY PrivateChat.API.csproj .

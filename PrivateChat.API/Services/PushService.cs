@@ -14,9 +14,13 @@ namespace PrivateChat.API.Services;
 /// </summary>
 public class PushService(IServiceScopeFactory scopes, IOptions<PushOptions> options, ILogger<PushService> logger)
 {
+    public const string AppName = "The One";
+
     private readonly WebPushClient _client = new();
-    private readonly ConcurrentDictionary<Guid, DateTime> _lastPush = new();
-    private static readonly TimeSpan Throttle = TimeSpan.FromSeconds(15);
+    // Per (recipient, sender): a burst of messages from one person gives one notification,
+    // but a message from someone else is never swallowed.
+    private readonly ConcurrentDictionary<(Guid, Guid), DateTime> _lastPush = new();
+    private static readonly TimeSpan Throttle = TimeSpan.FromSeconds(4);
 
     public bool Enabled => options.Value.Enabled;
 
@@ -26,8 +30,8 @@ public class PushService(IServiceScopeFactory scopes, IOptions<PushOptions> opti
         if (!Enabled) return;
 
         var now = DateTime.UtcNow;
-        if (_lastPush.TryGetValue(recipientId, out var last) && now - last < Throttle) return;
-        _lastPush[recipientId] = now;
+        if (_lastPush.TryGetValue((recipientId, senderId), out var last) && now - last < Throttle) return;
+        _lastPush[(recipientId, senderId)] = now;
 
         _ = Task.Run(async () =>
         {
@@ -35,10 +39,12 @@ public class PushService(IServiceScopeFactory scopes, IOptions<PushOptions> opti
             {
                 await SendAsync(recipientId, JsonSerializer.Serialize(new
                 {
-                    title = "PrivateChat",
+                    title = AppName,
                     body = $"New message from {senderName}",
                     tag = senderId.ToString(),
-                }));
+                    peerId = senderId.ToString(),
+                    kind = "msg",
+                }), ttlSeconds: 24 * 3600);
             }
             catch (Exception ex)
             {
@@ -49,7 +55,7 @@ public class PushService(IServiceScopeFactory scopes, IOptions<PushOptions> opti
 
     private readonly ConcurrentDictionary<(Guid, Guid), DateTime> _lastCallPush = new();
 
-    /// <summary>"Incoming call" notification for a recipient whose app is closed. Fire-and-forget; never throws.</summary>
+    /// <summary>"Incoming call" notification for a recipient whose app isn't open. Fire-and-forget; never throws.</summary>
     public void NotifyIncomingCall(Guid recipientId, Guid callerId, string callerName)
     {
         if (!Enabled) return;
@@ -65,12 +71,12 @@ public class PushService(IServiceScopeFactory scopes, IOptions<PushOptions> opti
             {
                 await SendAsync(recipientId, JsonSerializer.Serialize(new
                 {
-                    title = "PrivateChat",
+                    title = AppName,
                     body = $"📞 Incoming call from {callerName}",
                     tag = $"call-{callerId}",
                     peerId = callerId.ToString(),
                     kind = "call",
-                }));
+                }), ttlSeconds: 60); // a call that reaches the phone later than this has stopped ringing
             }
             catch (Exception ex)
             {
@@ -79,26 +85,39 @@ public class PushService(IServiceScopeFactory scopes, IOptions<PushOptions> opti
         });
     }
 
-    private async Task SendAsync(Guid userId, string payload)
+    private async Task SendAsync(Guid userId, string payload, int ttlSeconds)
     {
         using var scope = scopes.CreateScope();
         var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
         var subs = await db.PushSubscriptions.Where(s => s.UserId == userId).ToListAsync();
         if (subs.Count == 0) return;
 
-        var vapid = new VapidDetails(options.Value.Subject, options.Value.VapidPublicKey, options.Value.VapidPrivateKey);
+        var sendOptions = new Dictionary<string, object>
+        {
+            ["vapidDetails"] = new VapidDetails(options.Value.Subject, options.Value.VapidPublicKey, options.Value.VapidPrivateKey),
+            ["TTL"] = ttlSeconds,
+            // High urgency: Android delivers it straight away even when the phone is idle (Doze).
+            ["headers"] = new Dictionary<string, object> { ["Urgency"] = "high" },
+        };
 
+        var removed = false;
         foreach (var s in subs)
         {
             try
             {
-                await _client.SendNotificationAsync(new PushSubscription(s.Endpoint, s.P256dh, s.Auth), payload, vapid);
+                await _client.SendNotificationAsync(new PushSubscription(s.Endpoint, s.P256dh, s.Auth), payload, sendOptions);
             }
             catch (WebPushException ex) when (ex.StatusCode is HttpStatusCode.Gone or HttpStatusCode.NotFound)
             {
                 db.PushSubscriptions.Remove(s); // subscription expired / unsubscribed
+                removed = true;
+            }
+            catch (Exception ex)
+            {
+                // One broken device must not stop the others from being notified.
+                logger.LogWarning(ex, "Push to one device failed");
             }
         }
-        await db.SaveChangesAsync();
+        if (removed) await db.SaveChangesAsync();
     }
 }

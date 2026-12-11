@@ -66,3 +66,17 @@ export async function disablePush() {
   await api('/api/push/unsubscribe', { method: 'POST', body: { endpoint: sub.endpoint } }).catch(() => {})
   await sub.unsubscribe()
 }
+
+/**
+ * Silently (re-)registers this device for push when notifications are already allowed. Runs on every
+ * app start, so notifications keep working after signing out and back in, after the browser rotates
+ * the subscription, or after the server dropped an expired one. Never prompts and never throws.
+ */
+export async function ensurePush(vapidPublicKey) {
+  try {
+    if (!pushSupported() || !vapidPublicKey || Notification.permission !== 'granted') return
+    await enablePush(vapidPublicKey)
+  } catch (e) {
+    console.warn('Could not register for push notifications', e)
+  }
+}

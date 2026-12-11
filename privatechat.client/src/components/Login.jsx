@@ -95,7 +95,7 @@ export default function Login({ config, configError, onRetry }) {
     <div className="login">
       <div className="login-card">
         <img src="/icons/icon-192.png" alt="" className="login-logo" width="88" height="88" />
-        <h1>PrivateChat</h1>
+        <h1>The One</h1>
         <p className="login-tag">Private messaging for people you trust.</p>
 
         <ul className="login-points">

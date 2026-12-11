@@ -53,7 +53,7 @@ async function select(page, text) {
   await expect(page.locator('.select-bar')).toBeVisible()
 }
 
-test.describe.serial('PrivateChat', () => {
+test.describe.serial('The One', () => {
   test.beforeAll(async ({ browser }) => {
     users = seedUsers([
       { key: 'alice', name: 'Alice', email: 'alice@e2e.test' },
