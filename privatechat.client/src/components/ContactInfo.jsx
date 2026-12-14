@@ -49,9 +49,15 @@ export default function ContactInfo({ client, peerId, onClose, onDeleted }) {
             <IconLock size={16} /> Encryption
           </h3>
           {peer.keyChanged && (
-            <p className="warn">
-              {peer.name}&apos;s security code changed. This is normal if they got a new phone or reinstalled the app. Compare the numbers below to be sure.
-            </p>
+            <div className="warn">
+              <p>
+                {peer.name}&apos;s security code changed. This is normal if they got a new phone or reinstalled the app. Compare the
+                numbers below to be sure. Messages and calls to them are on hold until you accept the new code or mark it as verified.
+              </p>
+              <button className="btn-link" onClick={() => client.acceptKeyChange(peerId)}>
+                Accept new code
+              </button>
+            </div>
           )}
           {code ? (
             <>

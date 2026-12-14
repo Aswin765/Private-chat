@@ -561,6 +561,15 @@ export default function ChatView({ client, version, peerId, onBack, onInfo, onOp
         </div>
       )}
 
+      {peer.keyChanged && (
+        <div className="composer-error" role="status">
+          {peer.name}&apos;s security code changed. Messages and calls to them are on hold until you review it.
+          <button className="btn-link" onClick={onInfo}>
+            Review
+          </button>
+        </div>
+      )}
+
       <Composer
         client={client}
         peerId={peerId}

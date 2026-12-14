@@ -290,7 +290,10 @@ export class ChatClient extends EventTarget {
         contact.keyChanged = true
         contact.verified = false
         this.sharedKeys.delete(u.id)
-        await this._addSystemMessage(u.id, `${u.name}'s security code changed (new phone or reinstalled app). Verify it in contact info.`)
+        await this._addSystemMessage(
+          u.id,
+          `${u.name}'s security code changed (new phone or reinstalled app). Messages to them are on hold until you review it in contact info.`,
+        )
       }
       if (!contact.pinnedKey && u.publicKey) contact.pinnedKey = u.publicKey
       this.contacts.set(u.id, contact)
@@ -341,6 +344,20 @@ export class ChatClient extends EventTarget {
     c.keyChanged = false
     await this.db.put('contacts', c)
     this._emit('contacts')
+    this.flushOutbox() // anything held while the key change was unreviewed goes out now
+  }
+
+  /** Accepts a contact's new security code without marking it verified, releasing held messages. */
+  acceptKeyChange(peerId) {
+    return this.setVerified(peerId, false)
+  }
+
+  /**
+   * True while a contact's key has changed and the user hasn't reviewed it. Nothing is encrypted to
+   * an unreviewed key: if the server (or someone with a stolen token) swapped it, they get nothing.
+   */
+  isOnHold(peerId) {
+    return !!this.contacts.get(peerId)?.keyChanged
   }
 
   async _sharedKey(peerId) {
@@ -636,6 +653,7 @@ export class ChatClient extends EventTarget {
     const pending = await getPendingOutgoing(this.db)
     for (const m of pending) {
       if (this.connection?.state !== 'Connected') return
+      if (this.isOnHold(m.peerId)) continue // security code changed – keep it queued until reviewed
       const key = await this._sharedKey(m.peerId)
       if (!key) continue // contact hasn't finished setting up yet – keep it queued
       try {
@@ -668,6 +686,7 @@ export class ChatClient extends EventTarget {
     // Control messages ("delete for everyone"). They stay queued until the server accepts them.
     for (const op of await this.db.getAll('outbox')) {
       if (this.connection?.state !== 'Connected') return
+      if (this.isOnHold(op.peerId)) continue
       const key = await this._sharedKey(op.peerId)
       if (!key) continue
       try {
@@ -776,6 +795,8 @@ export class ChatClient extends EventTarget {
    */
   async sendSignal(peerId, body, { ring = false } = {}) {
     if (this.connection?.state !== 'Connected') throw new Error('You are offline.')
+    // Calls and live location go nowhere until a changed security code has been reviewed.
+    if (this.isOnHold(peerId)) throw new Error('Their security code changed. Review it in contact info first.')
     const key = await this._sharedKey(peerId)
     if (!key) throw new Error('This contact hasn’t finished setting up The One yet.')
     const payload = await encryptJson(key, body, `${this.me.id}>${peerId}`)

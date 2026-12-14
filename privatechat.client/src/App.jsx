@@ -73,7 +73,14 @@ function ChatApp({ me, config }) {
         return c.start()
       })
       .then(() => {
-        if (!stopped && callBack) c.calls.start(params.get('chat'), callBack === 'video').catch(() => {})
+        if (stopped || !callBack) return
+        // Anyone can craft this URL (e.g. send it as a link in a chat), so never start a call,
+        // let alone switch the camera on, without the user confirming who they are calling.
+        const peerId = params.get('chat')
+        const peer = c.contacts.get(peerId)
+        const video = callBack === 'video'
+        if (peer && confirm(`Start a ${video ? 'video' : 'voice'} call with ${peer.name}?`))
+          c.calls.start(peerId, video).catch(() => {})
       })
       .catch((e) => !stopped && setError(e.message || 'Could not start.'))
 

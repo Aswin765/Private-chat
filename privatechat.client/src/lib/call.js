@@ -255,6 +255,7 @@ export class CallManager extends EventTarget {
   async start(peerId, video) {
     if (this.call) throw new Error('You are already in a call.')
     if (!this.client.contacts.get(peerId)?.publicKey) throw new Error('This contact hasn’t finished setting up The One yet.')
+    if (this.client.isOnHold(peerId)) throw new Error('Their security code changed. Review it in contact info before calling.')
     if (this.client.connection?.state !== 'Connected') throw new Error('You are offline. Calls need an internet connection.')
 
     const call = { id: crypto.randomUUID(), peerId, video, dir: 'out', state: 'outgoing', startedAt: Date.now(), muted: false, cameraOff: false, facing: 'user' }
@@ -293,6 +294,10 @@ export class CallManager extends EventTarget {
   async accept() {
     const call = this.call
     if (!call || call.state !== 'incoming') return
+    // Never send our camera / microphone to an unreviewed key. The call keeps ringing so this
+    // message shows on the call screen; the user can still decline.
+    if (this.client.isOnHold(call.peerId))
+      throw new Error('Their security code changed. Review it in contact info, then call them back.')
     call.state = 'connecting'
     clearTimeout(call.ringTimer)
     this._emit()

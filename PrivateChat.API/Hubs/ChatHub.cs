@@ -27,12 +27,18 @@ public class ChatHub(
     HubRateLimiter limiter,
     UserDirectory users,
     BackgroundDb background,
+    AllowList allow,
     IOptions<ChatOptions> chat) : Hub
 {
     private Guid Me => Context.User.GetUserId();
 
     public override async Task OnConnectedAsync()
     {
+        // The access token may predate the user's removal from the approved list.
+        var email = Context.User?.FindFirst("email")?.Value;
+        if (email is null || !allow.IsAllowed(email))
+            throw new HubException("This account is no longer approved.");
+
         if (presence.Connected(Me))
             await Clients.Others.SendAsync("presence", Me, true, DateTime.UtcNow);
         TouchLastSeen(); // in the background: the client can start sending right away (and it wakes the DB early)
