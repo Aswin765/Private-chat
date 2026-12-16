@@ -27,6 +27,10 @@ export async function passkeysAvailable() {
 export const hasPasskeyHint = () => localStorage.getItem(HINT_KEY) === '1'
 const setPasskeyHint = (on) => (on ? localStorage.setItem(HINT_KEY, '1') : localStorage.removeItem(HINT_KEY))
 
+const ID_KEY = 'pc.passkeyId' // which passkey this device uses, so the app lock can ask for it directly
+export const getPasskeyId = () => localStorage.getItem(ID_KEY)
+const setPasskeyId = (id) => id && localStorage.setItem(ID_KEY, id)
+
 /** What the device calls its unlock method, for button labels. */
 export function biometricLabel() {
   const ua = navigator.userAgent
@@ -38,12 +42,12 @@ export function biometricLabel() {
 
 // ---------- base64url <-> bytes ----------
 
-function toBytes(b64url) {
+export function toBytes(b64url) {
   const b64 = b64url.replace(/-/g, '+').replace(/_/g, '/').padEnd(Math.ceil(b64url.length / 4) * 4, '=')
   return Uint8Array.from(atob(b64), (c) => c.charCodeAt(0))
 }
 
-function toB64url(buf) {
+export function toB64url(buf) {
   if (!buf) return null
   const bytes = new Uint8Array(buf instanceof ArrayBuffer ? buf : buf.buffer)
   let s = ''
@@ -120,6 +124,12 @@ function assertionJson(cred) {
 /** Turns WebAuthn DOMExceptions into messages a person can act on. */
 function friendly(e, action) {
   if (e instanceof ApiError) return e
+  const err = message(e, action)
+  err.webauthn = e?.name // lets callers tell "already set up" apart from other failures
+  return err
+}
+
+function message(e, action) {
   switch (e?.name) {
     case 'NotAllowedError':
       return new Error(`${action} was cancelled or timed out.`)
@@ -180,7 +190,8 @@ export async function registerPasskey() {
     body: { flowId, name: deviceName(), credential: registrationJson(cred) },
   })
   setPasskeyHint(true)
-  return saved
+  setPasskeyId(cred.id)
+  return { ...saved, credentialId: cred.id }
 }
 
 /** Signs in with the fingerprint / face of this device. */
@@ -193,7 +204,9 @@ export async function signInWithPasskey() {
     throw friendly(e, 'Fingerprint / face sign-in')
   }
   try {
-    return await loginWithPasskey(flowId, assertionJson(cred))
+    const session = await loginWithPasskey(flowId, assertionJson(cred))
+    setPasskeyId(cred.id)
+    return session
   } catch (e) {
     if (e instanceof ApiError && e.status === 401) setPasskeyHint(false)
     throw e

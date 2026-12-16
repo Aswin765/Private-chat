@@ -1,5 +1,8 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
+import { flushSync } from 'react-dom'
 import './App.css'
+import LockScreen from './components/LockScreen'
+import { clearLock, getLock, hiddenByUs } from './lib/applock'
 import Login from './components/Login'
 import ChatList from './components/ChatList'
 import ChatView from './components/ChatView'
@@ -15,6 +18,8 @@ export default function App() {
   const [session, setSession] = useState(getSession)
   const [config, setConfig] = useState(null)
   const [configError, setConfigError] = useState('')
+  // Opening the app while already signed in asks for the fingerprint; having just signed in doesn't.
+  const [lockOnStart, setLockOnStart] = useState(!!session)
 
   const fetchConfig = useCallback(
     () =>
@@ -26,7 +31,10 @@ export default function App() {
 
   useEffect(() => {
     fetchConfig()
-    return onSessionChange(setSession)
+    return onSessionChange((s) => {
+      if (!s) setLockOnStart(false)
+      setSession(s)
+    })
   }, [fetchConfig])
 
   const retryConfig = () => {
@@ -35,10 +43,65 @@ export default function App() {
   }
 
   if (!session) return <Login config={config} configError={configError} onRetry={retryConfig} />
-  return <ChatApp key={session.user.id} me={session.user} config={config} />
+  return <ChatApp key={session.user.id} me={session.user} config={config} lockOnStart={lockOnStart} />
 }
 
-function ChatApp({ me, config }) {
+/**
+ * Fingerprint app lock: locked when the app opens, and again when it comes back after being
+ * minimised for longer than the chosen delay. While the app is in the background with the lock on,
+ * the chats are blurred so they don't show in Android's recent-apps preview.
+ */
+function useAppLock(me, lockOnStart) {
+  const [locked, setLocked] = useState(() => lockOnStart && !!getLock(me.id))
+
+  useEffect(() => {
+    let hiddenAt = 0
+    const onVisibility = () => {
+      const lock = getLock(me.id)
+      if (document.visibilityState === 'hidden') {
+        // Our own fingerprint prompt or the photo picker briefly hide the page: that isn't leaving.
+        if (!lock || hiddenByUs()) return
+        hiddenAt = Date.now()
+        document.body.classList.add('privacy-blur')
+        // Render the lock screen now, before Android takes the recent-apps snapshot.
+        if (lock.delay === 0) flushSync(() => setLocked(true))
+      } else {
+        document.body.classList.remove('privacy-blur')
+        if (lock && hiddenAt && Date.now() - hiddenAt >= lock.delay * 1000) setLocked(true)
+        hiddenAt = 0
+      }
+    }
+    document.addEventListener('visibilitychange', onVisibility)
+    return () => {
+      document.removeEventListener('visibilitychange', onVisibility)
+      document.body.classList.remove('privacy-blur')
+    }
+  }, [me.id])
+
+  return [locked, setLocked]
+}
+
+function ChatApp({ me, config, lockOnStart }) {
+  const [locked, setLocked] = useAppLock(me, lockOnStart)
+  const onUnlocked = useCallback(() => setLocked(false), [setLocked])
+  const lockedRef = useRef(locked)
+  useEffect(() => {
+    lockedRef.current = locked
+  }, [locked])
+
+  // A "call back" from a notification waits until the app is unlocked.
+  const pendingCall = useRef(null)
+  const placePendingCall = useCallback((c) => {
+    const req = pendingCall.current
+    if (!c || !req || lockedRef.current) return
+    pendingCall.current = null
+    const peer = c.contacts.get(req.peerId)
+    if (!peer) return
+    // Anyone can craft the ?call= URL (e.g. send it as a link in a chat), so never start a call,
+    // let alone switch the camera on, without the user confirming who they are calling.
+    if (req.ask && !confirm(`Start a ${req.video ? 'video' : 'voice'} call with ${peer.name}?`)) return
+    c.calls.start(req.peerId, req.video).catch(() => {})
+  }, [])
   const [client, setClient] = useState(null)
   const [error, setError] = useState('')
   const [version, setVersion] = useState(0)
@@ -76,11 +139,8 @@ function ChatApp({ me, config }) {
         if (stopped || !callBack) return
         // Anyone can craft this URL (e.g. send it as a link in a chat), so never start a call,
         // let alone switch the camera on, without the user confirming who they are calling.
-        const peerId = params.get('chat')
-        const peer = c.contacts.get(peerId)
-        const video = callBack === 'video'
-        if (peer && confirm(`Start a ${video ? 'video' : 'voice'} call with ${peer.name}?`))
-          c.calls.start(peerId, video).catch(() => {})
+        pendingCall.current = { peerId: params.get('chat'), video: callBack === 'video', ask: true }
+        placePendingCall(c)
       })
       .catch((e) => !stopped && setError(e.message || 'Could not start.'))
 
@@ -91,7 +151,7 @@ function ChatApp({ me, config }) {
       c.removeEventListener('replaced', onReplaced)
       c.stop()
     }
-  }, [me])
+  }, [me, placePendingCall])
 
   // Keep this device registered for message and call notifications (only if already allowed).
   const vapidKey = config?.vapidPublicKey
@@ -112,7 +172,10 @@ function ChatApp({ me, config }) {
     const onSwMessage = (e) => {
       if (e.data?.type !== 'open-chat' || !e.data.peerId) return
       setActivePeer(e.data.peerId)
-      if (e.data.call) client.calls.start(e.data.peerId, e.data.call === 'video').catch(() => {})
+      if (e.data.call) {
+        pendingCall.current = { peerId: e.data.peerId, video: e.data.call === 'video', ask: false }
+        placePendingCall(client)
+      }
     }
     document.addEventListener('visibilitychange', onVisible)
     navigator.serviceWorker?.addEventListener('message', onSwMessage)
@@ -120,13 +183,22 @@ function ChatApp({ me, config }) {
       document.removeEventListener('visibilitychange', onVisible)
       navigator.serviceWorker?.removeEventListener('message', onSwMessage)
     }
-  }, [client, activePeer])
+  }, [client, activePeer, placePendingCall])
+
+  // Place a "call back" that was waiting for the app to be unlocked.
+  useEffect(() => {
+    if (!locked) placePendingCall(client)
+  }, [locked, client, placePendingCall])
 
   const doLogout = async () => {
+    // Signing out is also the way out for someone who can no longer pass the fingerprint check.
+    clearLock()
     // Best effort: unsubscribe from push, but never let it block signing out.
     await Promise.race([disablePush().catch(() => {}), new Promise((r) => setTimeout(r, 3000))])
     await logout()
   }
+
+  const lockScreen = locked && <LockScreen me={me} onUnlocked={onUnlocked} onLogout={doLogout} />
 
   if (error) {
     return (
@@ -141,10 +213,18 @@ function ChatApp({ me, config }) {
       </div>
     )
   }
-  if (!client) return <div className="center-screen muted">Unlocking your chats…</div>
+  if (!client)
+    return (
+      <>
+        <div className="center-screen muted">Unlocking your chats…</div>
+        {lockScreen}
+      </>
+    )
 
   return (
-    <div className={`layout ${activePeer ? 'has-chat' : ''}`}>
+    <>
+    {/* While locked, nothing behind the lock screen can be reached by tapping, keyboard or screen reader. */}
+    <div className={`layout ${activePeer ? 'has-chat' : ''}`} inert={locked}>
       {replaced && (
         <div className="banner">
           Your account was opened on another device, so new messages now go there.
@@ -205,8 +285,11 @@ function ChatApp({ me, config }) {
           }}
         />
       )}
-      <CallScreen client={client} />
       {showMenu && <Menu client={client} me={me} config={config} onClose={() => setShowMenu(false)} onLogout={doLogout} />}
     </div>
+    {/* Outside the inert layout and above the lock screen, so incoming calls can still be answered. */}
+    <CallScreen client={client} />
+    {lockScreen}
+    </>
   )
 }

@@ -1040,3 +1040,44 @@
 }
 .passkey-list { list-style: none; margin: 0; padding: 4px 0 8px; display: grid; gap: 4px; border-bottom: 1px solid var(--border); }
 .passkey-list li { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 0.92rem; }
+
+/* ---------- fingerprint app lock ---------- */
+.lock-screen {
+  position: fixed;
+  inset: 0;
+  z-index: 40; /* above everything except the call screen (50), so calls can still be answered */
+  display: grid;
+  place-items: center;
+  padding: 24px 16px;
+  background: linear-gradient(180deg, var(--brand) 0 240px, var(--bg) 240px);
+}
+.lock-card {
+  width: 100%;
+  max-width: 380px;
+  background: var(--panel);
+  border-radius: 20px;
+  padding: 32px 24px;
+  text-align: center;
+  box-shadow: var(--shadow);
+  display: grid;
+  justify-items: center;
+  gap: 12px;
+}
+.lock-card h1 { margin: 4px 0 0; font-size: 1.5rem; }
+.lock-card p { margin: 0 0 8px; }
+.lock-card .login-error { margin-top: 0; width: 100%; box-sizing: border-box; }
+.lock-signout { margin-top: 8px; font-size: 0.85rem; }
+
+/* While the app is in the background with the lock on, hide chats from the recent-apps preview. */
+body.privacy-blur .layout { filter: blur(24px); }
+
+.lock-delay { cursor: pointer; }
+.lock-delay select {
+  font: inherit;
+  color: var(--text);
+  background: var(--panel-2);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 6px 8px;
+  max-width: 60%;
+}

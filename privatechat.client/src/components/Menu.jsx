@@ -5,9 +5,78 @@ import { IconClose } from './Icons'
 import { disablePush, enablePush, getPushSubscription, pushSupported } from '../lib/push'
 import { biometricLabel, listPasskeys, passkeysAvailable, registerPasskey, removePasskey } from '../lib/passkey'
 import { formatDay } from '../lib/format'
+import { LOCK_DELAYS, disableLock, enableLock, getLock, setLockDelay } from '../lib/applock'
+
+/** Settings → App lock: ask for the fingerprint every time the app is opened or brought back. */
+function AppLockSettings({ me, config, onPasskeyAdded }) {
+  const [available, setAvailable] = useState(false)
+  const [lock, setLock] = useState(() => getLock(me.id))
+  const [busy, setBusy] = useState(false)
+  const [msg, setMsg] = useState('')
+
+  useEffect(() => {
+    passkeysAvailable().then(setAvailable)
+  }, [])
+
+  const toggle = async () => {
+    setBusy(true)
+    setMsg('')
+    try {
+      if (lock) {
+        await disableLock(me.id)
+        setMsg('App lock is off.')
+      } else {
+        await enableLock(me, { passkeysEnabled: !!config?.passkeysEnabled })
+        onPasskeyAdded?.()
+        setMsg(`App lock is on. You’ll be asked for your ${biometricLabel()} when you open the app.`)
+      }
+      setLock(getLock(me.id))
+    } catch (e) {
+      setMsg(e.message)
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const changeDelay = (e) => {
+    setLockDelay(me.id, Number(e.target.value))
+    setLock(getLock(me.id))
+  }
+
+  return (
+    <div className="app-lock">
+      <div className="menu-item">
+        <div>
+          <strong>App lock</strong>
+          <p className="muted small">
+            {available
+              ? `Ask for your ${biometricLabel()} every time you open The One or come back to it.`
+              : 'This device or browser has no fingerprint, face or Windows Hello check.'}
+          </p>
+        </div>
+        <button className={`switch ${lock ? 'on' : ''}`} onClick={toggle} disabled={busy || (!available && !lock)} aria-pressed={!!lock} aria-label="Toggle app lock">
+          <span />
+        </button>
+      </div>
+      {lock && (
+        <label className="menu-item lock-delay">
+          <span>Lock</span>
+          <select value={lock.delay} onChange={changeDelay} disabled={busy} aria-label="When to lock">
+            {LOCK_DELAYS.map((d) => (
+              <option key={d.value} value={d.value}>
+                {d.label}
+              </option>
+            ))}
+          </select>
+        </label>
+      )}
+      {msg && <p className="small menu-msg">{msg}</p>}
+    </div>
+  )
+}
 
 /** Settings → turn fingerprint / face sign-in on for this device, and manage registered devices. */
-function PasskeySettings() {
+function PasskeySettings({ refresh }) {
   const [available, setAvailable] = useState(false)
   const [devices, setDevices] = useState(null)
   const [busy, setBusy] = useState(false)
@@ -15,10 +84,14 @@ function PasskeySettings() {
 
   useEffect(() => {
     passkeysAvailable().then(setAvailable)
+  }, [])
+
+  // Reloaded when the app lock sets up this device's passkey.
+  useEffect(() => {
     listPasskeys()
       .then(setDevices)
       .catch(() => setDevices([]))
-  }, [])
+  }, [refresh])
 
   const add = async () => {
     setBusy(true)
@@ -85,6 +158,7 @@ function PasskeySettings() {
 
 export default function Menu({ client, me, config, onClose, onLogout }) {
   const [pushOn, setPushOn] = useState(false)
+  const [passkeysVersion, setPasskeysVersion] = useState(0)
   const [busy, setBusy] = useState(false)
   const [msg, setMsg] = useState('')
 
@@ -138,7 +212,8 @@ export default function Menu({ client, me, config, onClose, onLogout }) {
         </div>
         {msg && <p className="small menu-msg">{msg}</p>}
 
-        {config?.passkeysEnabled && <PasskeySettings />}
+        <AppLockSettings me={me} config={config} onPasskeyAdded={() => setPasskeysVersion((v) => v + 1)} />
+        {config?.passkeysEnabled && <PasskeySettings refresh={passkeysVersion} />}
 
         <WallpaperPicker client={client} scope="default" wallpaperVersion={client.wallpaperVersion} />
 
