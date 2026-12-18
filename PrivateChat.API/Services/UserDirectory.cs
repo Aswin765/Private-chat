@@ -27,8 +27,21 @@ public class UserDirectory(IServiceScopeFactory scopes, IMemoryCache cache)
 
     public async Task<bool> ExistsAsync(Guid userId) => await NameAsync(userId) is not null;
 
+    /// <summary>The user's email, or null if no such user exists (cached like the name).</summary>
+    public async Task<string?> EmailAsync(Guid userId)
+    {
+        if (cache.TryGetValue(EmailKey(userId), out string? email)) return email;
+
+        using var scope = scopes.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+        email = await db.Users.AsNoTracking().Where(u => u.Id == userId).Select(u => u.Email).FirstOrDefaultAsync();
+        if (email is not null) cache.Set(EmailKey(userId), email, Ttl);
+        return email;
+    }
+
     /// <summary>Call after a user's profile changes.</summary>
     public void Forget(Guid userId) => cache.Remove(Key(userId));
 
     private static string Key(Guid id) => $"user-name:{id}";
+    private static string EmailKey(Guid id) => $"user-email:{id}";
 }

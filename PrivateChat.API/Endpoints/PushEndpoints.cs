@@ -41,6 +41,10 @@ public static class PushEndpoints
             }
             else
             {
+                // A browser keeps its keys for the life of a subscription, so only that browser can know them.
+                // Without this check anyone who learned the address could move another person's notifications.
+                if (existing.UserId != me && (existing.P256dh != req.P256dh || existing.Auth != req.Auth))
+                    return Results.Conflict("This push subscription belongs to another account.");
                 existing.UserId = me;
                 existing.P256dh = req.P256dh;
                 existing.Auth = req.Auth;

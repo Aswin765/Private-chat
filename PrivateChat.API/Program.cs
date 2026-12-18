@@ -126,6 +126,7 @@ builder.Services.AddHostedService<DbKeepWarmService>(); // keeps Neon awake whil
 
 builder.Services.AddSignalR(o =>
 {
+    o.AddFilter<AllowListHubFilter>();
     o.MaximumReceiveMessageSize = 128 * 1024;
     o.EnableDetailedErrors = isDev;
 });
@@ -170,6 +171,22 @@ app.Use(async (ctx, next) =>
 
 app.UseCors();
 app.UseAuthentication();
+
+// An access token lasts up to 15 minutes: stop it working as soon as the account is removed from the approved list.
+app.Use(async (ctx, next) =>
+{
+    if (ctx.User.Identity?.IsAuthenticated == true)
+    {
+        var email = ctx.User.FindFirst("email")?.Value;
+        if (email is null || !ctx.RequestServices.GetRequiredService<AllowList>().IsAllowed(email))
+        {
+            ctx.Response.StatusCode = StatusCodes.Status403Forbidden;
+            return;
+        }
+    }
+    await next();
+});
+
 app.UseAuthorization();
 app.UseRateLimiter();
 

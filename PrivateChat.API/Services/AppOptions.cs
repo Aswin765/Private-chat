@@ -50,12 +50,25 @@ public class RtcOptions
     public string TurnUrls { get; set; } = "";
     public string TurnUsername { get; set; } = "";
     public string TurnCredential { get; set; } = "";
+    /// <summary>
+    /// Shared secret of a TURN server that supports time-limited credentials (coturn "use-auth-secret",
+    /// static-auth-secret). When set, every user gets their own credentials that expire, instead of
+    /// TurnUsername / TurnCredential.
+    /// </summary>
+    public string TurnSecret { get; set; } = "";
+    public int TurnCredentialHours { get; set; } = 6;
 }
 
 public class ChatOptions
 {
     /// <summary>Undelivered messages / files are deleted after this many days.</summary>
     public int RetentionDays { get; set; } = 30;
-    public int MaxAttachmentBytes { get; set; } = 5 * 1024 * 1024;
+    public int MaxAttachmentBytes { get; set; } = 50 * 1024 * 1024;
     public int MaxPayloadChars { get; set; } = 64 * 1024;
+    /// <summary>Most file bytes one account can have waiting on the server (not yet downloaded), so Neon can't fill up.</summary>
+    public long MaxPendingUploadBytesPerUser { get; set; } = 150L * 1024 * 1024;
+    /// <summary>Most undelivered messages one account can have waiting for one recipient.</summary>
+    public int MaxPendingEnvelopesPerRecipient { get; set; } = 5000;
+    /// <summary>Uploads held in memory at once (each up to MaxAttachmentBytes), to fit the server's RAM.</summary>
+    public int MaxConcurrentUploads { get; set; } = 3;
 }
