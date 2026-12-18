@@ -11,7 +11,7 @@ public sealed class PasskeyRelyingParty
     public Fido2? Fido2 { get; }
     public string? RpId { get; }
 
-    public PasskeyRelyingParty(string[] websiteOrigins, string? rpIdOverride)
+    public PasskeyRelyingParty(string[] websiteOrigins, string? rpIdOverride, string? androidCertSha256 = null)
     {
         if (websiteOrigins.Length == 0) return;
 
@@ -21,8 +21,19 @@ public sealed class PasskeyRelyingParty
         {
             RPID = RpId,
             RPName = "The One",
-            Origins = websiteOrigins.ToHashSet(StringComparer.OrdinalIgnoreCase),
+            Origins = websiteOrigins.Concat(AndroidOrigins(androidCertSha256)).ToHashSet(StringComparer.Ordinal),
             TimestampDriftTolerance = 300_000,
         });
     }
+
+    /// <summary>
+    /// The Android app signs passkey requests with the origin "android:apk-key-hash:" + the base64url
+    /// SHA-256 of its signing certificate (from a fingerprint like "F6:56:34:...").
+    /// </summary>
+    public static IEnumerable<string> AndroidOrigins(string? sha256Fingerprints) =>
+        (sha256Fingerprints ?? "")
+            .Split([',', ';', ' ', '\n'], StringSplitOptions.RemoveEmptyEntries)
+            .Select(f => Convert.FromHexString(f.Replace(":", "")))
+            .Where(b => b.Length == 32)
+            .Select(b => "android:apk-key-hash:" + Convert.ToBase64String(b).TrimEnd('=').Replace('+', '-').Replace('/', '_'));
 }

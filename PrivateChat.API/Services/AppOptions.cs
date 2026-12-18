@@ -15,8 +15,29 @@ public class AuthOptions
     /// </summary>
     public string PasskeyRpId { get; set; } = "";
 
+    /// <summary>
+    /// Comma separated SHA-256 fingerprints (AA:BB:...) of the Android app's signing certificate. Lets the
+    /// Android app use the same passkeys as the website (also needs /.well-known/assetlinks.json on the website).
+    /// </summary>
+    public string AndroidCertSha256 { get; set; } = "";
+
     public int AccessTokenMinutes { get; set; } = 15;
     public int RefreshTokenDays { get; set; } = 30;
+}
+
+/// <summary>Firebase Cloud Messaging, for notifications to the Android app.</summary>
+public class FcmOptions
+{
+    /// <summary>The whole service account key file (JSON) from Firebase: Project settings → Service accounts.</summary>
+    public string ServiceAccountJson { get; set; } = "";
+}
+
+/// <summary>In-app updates for the Android app, from the GitHub releases its build publishes.</summary>
+public class AppUpdateOptions
+{
+    /// <summary>Fine-grained GitHub token with read-only Contents access to the Android repository.</summary>
+    public string GitHubToken { get; set; } = "";
+    public string Repository { get; set; } = "Aswin765/private-chat-android";
 }
 
 public class JwtOptions

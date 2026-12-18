@@ -54,6 +54,8 @@ export class ChatClient extends EventTarget {
     this.calls = new CallManager(this)
     this.location = new LiveLocation(this)
     await this.location.resume() // keep sharing live location after a reload, if still within its time
+    await this._sweepExpired()
+    this._sweepTimer ??= setInterval(() => this._sweepExpired().catch(() => {}), 30_000)
   }
 
   async start() {
@@ -144,6 +146,8 @@ export class ChatClient extends EventTarget {
   async stop() {
     this._stopped = true
     clearTimeout(this._retryTimer)
+    clearInterval(this._sweepTimer)
+    this._sweepTimer = null
     this.calls?.dispose()
     this.location?.pause()
     window.removeEventListener('online', this._onOnline)
@@ -451,6 +455,8 @@ export class ChatClient extends EventTarget {
           await this.location?.applyRemoteStop(env.from, body.id)
         } else if (env.kind === 'ctl' && body.t === 'locdecline') {
           await this.location?.applyDecline(env.from, body.id, body.r)
+        } else if (env.kind === 'ctl' && body.t === 'timer') {
+          await this.setDisappearing(env.from, body.s, { remote: true })
         } else if (env.kind === 'ctl' && body.t === 'missed') {
           await this.calls?.onRemoteMissed(env.from, body)
         } else if (env.kind === 'msg' && ['text', 'file', 'location', 'locreq'].includes(body.t)) {
@@ -500,6 +506,7 @@ export class ChatClient extends EventTarget {
       status: 'received',
       read: false,
       forwarded: body.fwd === true || undefined,
+      exp: cleanTimer(body.exp),
     }
     if (body.reply && typeof body.reply === 'object') {
       // "mine" is from the sender's point of view: their own message is an incoming one for us.
@@ -597,6 +604,7 @@ export class ChatClient extends EventTarget {
       status: 'pending',
       reply: replySnapshot(replyTo),
       forwarded: forwarded || undefined,
+      exp: this._timer(peerId),
     }
     await this.db.put('messages', msg)
     await touchChat(this.db, msg)
@@ -621,6 +629,7 @@ export class ChatClient extends EventTarget {
       status: 'pending',
       reply: replySnapshot(replyTo),
       forwarded: forwarded || undefined,
+      exp: this._timer(peerId),
     }
     await this.db.put('messages', msg)
     await touchChat(this.db, msg)
@@ -660,6 +669,7 @@ export class ChatClient extends EventTarget {
         const body = { t: m.type, id: m.id, ts: m.ts, text: m.text }
         if (m.reply) body.reply = { id: m.reply.id, mine: m.reply.dir === 'out', text: m.reply.text }
         if (m.forwarded) body.fwd = true
+        if (m.exp) body.exp = m.exp
         if (m.type === 'location') body.loc = m.loc
         if (m.type === 'location' && m.answerTo) body.req = m.answerTo
         if (m.type === 'file') {
@@ -846,7 +856,7 @@ export class ChatClient extends EventTarget {
 
   /** Stores and sends a location message (used by the live-location manager). */
   async sendLocationMessage(peerId, loc, { reqId } = {}) {
-    const msg = { id: crypto.randomUUID(), peerId, dir: 'out', type: 'location', text: '', ts: Date.now(), status: 'pending', loc, answerTo: reqId }
+    const msg = { id: crypto.randomUUID(), peerId, dir: 'out', type: 'location', text: '', ts: Date.now(), status: 'pending', loc, answerTo: reqId, exp: this._timer(peerId) }
     await this.db.put('messages', msg)
     await touchChat(this.db, msg)
     await this._unhide(peerId)
@@ -975,6 +985,58 @@ export class ChatClient extends EventTarget {
     await this._unhide(toPeerId)
   }
 
+  // ---------- disappearing messages ----------
+
+  /** Seconds after sending that new messages in this chat are deleted on both phones (undefined = off). */
+  _timer(peerId) {
+    return cleanTimer(this.contacts.get(peerId)?.timer)
+  }
+
+  /** Turns disappearing messages on or off for a chat, on both phones. */
+  async setDisappearing(peerId, seconds, { remote = false } = {}) {
+    const c = this.contacts.get(peerId)
+    if (!c) return
+    const timer = cleanTimer(seconds)
+    if (cleanTimer(c.timer) === timer) return
+    c.timer = timer
+    await this.db.put('contacts', c)
+    const who = remote ? c.name : 'You'
+    await this._addSystemMessage(peerId, timer
+      ? `${who} turned on disappearing messages. New messages will disappear ${timerLabel(timer)} after they're sent.`
+      : `${who} turned off disappearing messages.`)
+    if (!remote) await this._queueControl(peerId, { t: 'timer', s: timer || 0 })
+    this._emit('contacts')
+  }
+
+  /** Deletes messages whose time is up (files too), on this phone. The other phone does the same. */
+  async _sweepExpired() {
+    const now = Date.now()
+    const expired = []
+    let cursor = await this.db.transaction('messages').store.openCursor()
+    while (cursor) {
+      const m = cursor.value
+      if (m.exp && m.ts + m.exp * 1000 <= now) expired.push(m)
+      cursor = await cursor.continue()
+    }
+    if (!expired.length) return
+    const peers = new Set()
+    for (const m of expired) {
+      if (m.type === 'location') await this.location?.stop(m.id)
+      peers.add(m.peerId)
+    }
+    const tx = this.db.transaction(['messages', 'files'], 'readwrite')
+    for (const m of expired) {
+      await tx.objectStore('messages').delete(m.id)
+      if (m.type === 'file') await tx.objectStore('files').delete(m.id)
+    }
+    await tx.done
+    for (const p of peers) {
+      await this._scrubReplies(p, expired.filter((m) => m.peerId === p).map((m) => m.id))
+      await refreshChatPreview(this.db, p)
+    }
+    this._emit('messages')
+  }
+
   // ---------- wallpapers (local only) ----------
 
   /** The chat's own wallpaper, else the default one, else null. */
@@ -1074,4 +1136,16 @@ export class ChatClient extends EventTarget {
     this.dispatchEvent(new Event(type))
     this.dispatchEvent(new Event('change'))
   }
+}
+
+/** Allowed disappearing-message times, in seconds. */
+export const TIMERS = [3600, 86400, 7 * 86400, 90 * 86400]
+
+function cleanTimer(v) {
+  const n = Number(v)
+  return TIMERS.includes(n) ? n : undefined
+}
+
+export function timerLabel(seconds) {
+  return { 3600: '1 hour', 86400: '24 hours', [7 * 86400]: '7 days', [90 * 86400]: '90 days' }[seconds] || ''
 }

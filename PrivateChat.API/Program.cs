@@ -28,6 +28,8 @@ builder.Services.Configure<JwtOptions>(config.GetSection("Jwt"));
 builder.Services.Configure<PushOptions>(config.GetSection("Push"));
 builder.Services.Configure<ChatOptions>(config.GetSection("Chat"));
 builder.Services.Configure<RtcOptions>(config.GetSection("Rtc"));
+builder.Services.Configure<FcmOptions>(config.GetSection("Fcm"));
+builder.Services.Configure<AppUpdateOptions>(config.GetSection("AppUpdate"));
 
 var jwtOptions = config.GetSection("Jwt").Get<JwtOptions>() ?? new JwtOptions();
 if (jwtOptions.Key.Length < 32)
@@ -114,7 +116,9 @@ builder.Services.AddSingleton<PushService>();
 builder.Services.AddSingleton<HubRateLimiter>();
 builder.Services.AddSingleton<IUserIdProvider, SubUserIdProvider>();
 builder.Services.AddScoped<TokenService>();
-builder.Services.AddSingleton(new PasskeyRelyingParty(origins, config["Auth:PasskeyRpId"]));
+builder.Services.AddSingleton(new PasskeyRelyingParty(origins, config["Auth:PasskeyRpId"], config["Auth:AndroidCertSha256"]));
+builder.Services.AddSingleton<FcmSender>();
+builder.Services.AddSingleton<AppUpdateService>();
 builder.Services.AddSingleton<PasskeyChallengeStore>();
 builder.Services.AddHostedService<CleanupService>();
 builder.Services.AddMemoryCache();
@@ -196,6 +200,7 @@ app.MapPasskeyEndpoints();
 app.MapUserEndpoints();
 app.MapAttachmentEndpoints();
 app.MapPushEndpoints();
+app.MapAppUpdateEndpoints();
 app.MapRtcEndpoints();
 // Close a connection when its access token expires: the client reconnects straight away with a
 // fresh token, so a stolen token or a removed user can't keep a socket open indefinitely.

@@ -8,6 +8,7 @@ public record RefreshRequest(string RefreshToken);
 public record AuthResponse(string AccessToken, string RefreshToken, DateTime ExpiresAt, UserDto User);
 public record UpdateKeyRequest(string PublicKey);
 public record PushSubscribeRequest(string Endpoint, string P256dh, string Auth);
+public record FcmTokenRequest(string Token);
 public record PushUnsubscribeRequest(string Endpoint);
 public record AttachmentCreated(Guid Id, int Size);
 public record ClientConfig(string GoogleClientId, string? VapidPublicKey, int MaxAttachmentBytes, bool PasskeysEnabled);

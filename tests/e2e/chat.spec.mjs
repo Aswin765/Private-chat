@@ -387,6 +387,28 @@ test.describe.serial('The One', () => {
     await expect(a.locator('.messages.has-wallpaper')).toBeVisible()
   })
 
+  test('disappearing messages: turned on for both, then messages disappear', async () => {
+    const a = alice.page
+    const b = bob.page
+    await a.locator('.chat-peer').click()
+    await a.getByLabel('Disappearing messages').selectOption({ label: '1 hour' })
+    await a.locator('.modal').getByLabel('Close').click()
+    await expect(b.locator('.messages').getByText('Alice turned on disappearing messages')).toBeVisible()
+
+    await send(a, 'This will vanish')
+    await expect(row(b, 'This will vanish')).toBeVisible()
+
+    // Two hours later on both phones: the message is gone on each.
+    for (const p of [a, b]) await p.evaluate(() => { const real = Date.now; Date.now = () => real() + 2 * 3600e3 })
+    await expect(row(b, 'This will vanish')).toHaveCount(0, { timeout: 40_000 })
+    await expect(row(a, 'This will vanish')).toHaveCount(0, { timeout: 40_000 })
+
+    await b.locator('.chat-peer').click()
+    await b.getByLabel('Disappearing messages').selectOption({ label: 'Off' })
+    await b.locator('.modal').getByLabel('Close').click()
+    await expect(a.locator('.messages').getByText('Bob turned off disappearing messages')).toBeVisible()
+  })
+
   test('delete contact, then they come back with a new message', async () => {
     const a = alice.page
     const b = bob.page
