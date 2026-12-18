@@ -12,9 +12,12 @@ namespace PrivateChat.API.Services;
 /// Sends Web Push notifications. The notification never contains message content
 /// (the server can't read it anyway) – only "New message" and the sender's id.
 /// </summary>
-public class PushService(IServiceScopeFactory scopes, IOptions<PushOptions> options, ILogger<PushService> logger)
+public class PushService(IServiceScopeFactory scopes, IOptions<PushOptions> options, FcmSender fcm, ILogger<PushService> logger)
 {
     public const string AppName = "The One";
+
+    /// <summary>Android app devices are stored as push subscriptions whose endpoint is "fcm:" + the FCM token.</summary>
+    public const string FcmPrefix = "fcm:";
 
     private readonly WebPushClient _client = new();
     // Per (recipient, sender): a burst of messages from one person gives one notification,
@@ -22,7 +25,7 @@ public class PushService(IServiceScopeFactory scopes, IOptions<PushOptions> opti
     private readonly ConcurrentDictionary<(Guid, Guid), DateTime> _lastPush = new();
     private static readonly TimeSpan Throttle = TimeSpan.FromSeconds(4);
 
-    public bool Enabled => options.Value.Enabled;
+    public bool Enabled => options.Value.Enabled || fcm.Enabled;
 
     /// <summary>Fire-and-forget; never throws.</summary>
     public void NotifyNewMessage(Guid recipientId, Guid senderId, string senderName)
@@ -92,7 +95,7 @@ public class PushService(IServiceScopeFactory scopes, IOptions<PushOptions> opti
         var subs = await db.PushSubscriptions.Where(s => s.UserId == userId).ToListAsync();
         if (subs.Count == 0) return;
 
-        var sendOptions = new Dictionary<string, object>
+        var sendOptions = !options.Value.Enabled ? [] : new Dictionary<string, object>
         {
             ["vapidDetails"] = new VapidDetails(options.Value.Subject, options.Value.VapidPublicKey, options.Value.VapidPrivateKey),
             ["TTL"] = ttlSeconds,
@@ -103,6 +106,16 @@ public class PushService(IServiceScopeFactory scopes, IOptions<PushOptions> opti
         var removed = false;
         foreach (var s in subs)
         {
+            if (s.Endpoint.StartsWith(FcmPrefix))
+            {
+                if (await SendFcmAsync(s.Endpoint[FcmPrefix.Length..], payload, ttlSeconds) == FcmSender.Result.TokenGone)
+                {
+                    db.PushSubscriptions.Remove(s);
+                    removed = true;
+                }
+                continue;
+            }
+            if (!options.Value.Enabled) continue;
             try
             {
                 await _client.SendNotificationAsync(new PushSubscription(s.Endpoint, s.P256dh, s.Auth), payload, sendOptions);
@@ -119,5 +132,21 @@ public class PushService(IServiceScopeFactory scopes, IOptions<PushOptions> opti
             }
         }
         if (removed) await db.SaveChangesAsync();
+    }
+
+    private async Task<FcmSender.Result> SendFcmAsync(string token, string payload, int ttlSeconds)
+    {
+        try
+        {
+            // FCM data values must be strings: pass the same fields the web notification has.
+            using var doc = JsonDocument.Parse(payload);
+            var data = doc.RootElement.EnumerateObject().ToDictionary(p => p.Name, p => p.Value.ToString());
+            return await fcm.SendAsync(token, data, ttlSeconds);
+        }
+        catch (Exception ex)
+        {
+            logger.LogWarning(ex, "Push to one Android device failed");
+            return FcmSender.Result.Failed;
+        }
     }
 }

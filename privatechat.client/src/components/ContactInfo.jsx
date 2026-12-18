@@ -3,6 +3,7 @@ import Avatar from './Avatar'
 import WallpaperPicker from './WallpaperPicker'
 import { IconClose, IconLock } from './Icons'
 import { safetyNumber } from '../lib/crypto'
+import { TIMERS, timerLabel } from '../lib/chat'
 
 export default function ContactInfo({ client, peerId, onClose, onDeleted }) {
   const peer = client.contacts.get(peerId)
@@ -97,6 +98,29 @@ export default function ContactInfo({ client, peerId, onClose, onDeleted }) {
           >
             <span />
           </button>
+        </div>
+
+        <div className="menu-item">
+          <div>
+            <strong>Disappearing messages</strong>
+            <p className="muted small">
+              {peer.timer
+                ? `New messages disappear from both phones ${timerLabel(peer.timer)} after they're sent.`
+                : 'Off: messages stay until someone deletes them.'}
+            </p>
+          </div>
+          <select
+            value={peer.timer || 0}
+            onChange={(e) => client.setDisappearing(peerId, Number(e.target.value))}
+            aria-label="Disappearing messages"
+          >
+            <option value={0}>Off</option>
+            {TIMERS.map((t) => (
+              <option key={t} value={t}>
+                {timerLabel(t)}
+              </option>
+            ))}
+          </select>
         </div>
 
         <WallpaperPicker client={client} scope={peerId} wallpaperVersion={client.wallpaperVersion} />

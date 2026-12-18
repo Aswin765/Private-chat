@@ -59,6 +59,32 @@ public static class PushEndpoints
             return Results.NoContent();
         });
 
+        // The Android app registers its Firebase token here (stored as a subscription with an "fcm:" endpoint).
+        g.MapPost("/fcm", async (FcmTokenRequest req, HttpContext ctx, AppDbContext db, FcmSender fcm) =>
+        {
+            if (string.IsNullOrWhiteSpace(req.Token) || req.Token.Length > 4096 || req.Token.Any(char.IsWhiteSpace))
+                return Results.BadRequest("Invalid token.");
+            var me = ctx.User.GetUserId();
+            var endpoint = PushService.FcmPrefix + req.Token;
+            var existing = await db.PushSubscriptions.FirstOrDefaultAsync(s => s.Endpoint == endpoint);
+            if (existing is null)
+                db.PushSubscriptions.Add(new PushSubscriptionEntity { UserId = me, Endpoint = endpoint, P256dh = "fcm", Auth = "fcm" });
+            else if (existing.UserId != me)
+                // An FCM token belongs to one app install, which holds it as a secret: another account
+                // presenting it means that install signed in with another account.
+                existing.UserId = me;
+            await db.SaveChangesAsync();
+            return Results.Ok(new { enabled = fcm.Enabled });
+        });
+
+        g.MapPost("/fcm/remove", async (FcmTokenRequest req, HttpContext ctx, AppDbContext db) =>
+        {
+            var me = ctx.User.GetUserId();
+            var endpoint = PushService.FcmPrefix + req.Token;
+            await db.PushSubscriptions.Where(s => s.UserId == me && s.Endpoint == endpoint).ExecuteDeleteAsync();
+            return Results.NoContent();
+        });
+
         g.MapPost("/unsubscribe", async (PushUnsubscribeRequest req, HttpContext ctx, AppDbContext db) =>
         {
             var me = ctx.User.GetUserId();

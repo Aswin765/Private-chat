@@ -1,0 +1,15 @@
+[
+  {
+    "relation": [
+      "delegate_permission/common.handle_all_urls",
+      "delegate_permission/common.get_login_creds"
+    ],
+    "target": {
+      "namespace": "android_app",
+      "package_name": "com.aswin.theone",
+      "sha256_cert_fingerprints": [
+        "F6:56:34:01:3B:2C:36:F3:FC:AF:F7:E9:2B:CD:A0:83:CF:57:46:94:C7:87:A9:F4:43:44:25:1F:D9:2F:3B:57"
+      ]
+    }
+  }
+]
