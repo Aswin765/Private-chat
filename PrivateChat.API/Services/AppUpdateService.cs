@@ -18,6 +18,9 @@ public sealed class AppUpdateService(IOptions<AppUpdateOptions> options, IHttpCl
 
     public bool Enabled => !string.IsNullOrWhiteSpace(options.Value.GitHubToken);
 
+    /// <summary>Why the last check found nothing, in words the app can show (null when it worked).</summary>
+    public string? LastError { get; private set; }
+
     public async Task<AndroidRelease?> LatestAsync()
     {
         if (!Enabled) return null;
@@ -43,14 +46,23 @@ public sealed class AppUpdateService(IOptions<AppUpdateOptions> options, IHttpCl
             else if (res.StatusCode != System.Net.HttpStatusCode.NotFound)
             {
                 logger.LogWarning("GitHub release check failed: {Status}", (int)res.StatusCode);
+                LastError = res.StatusCode is System.Net.HttpStatusCode.Unauthorized or System.Net.HttpStatusCode.Forbidden
+                    ? "GitHub didn't accept the server's token (AppUpdate__GitHubToken on Render)."
+                    : $"GitHub answered {(int)res.StatusCode}.";
                 return _cache?.Release; // keep the last answer rather than hide an update
+            }
+            else
+            {
+                LastError = "GitHub found no release. Check that the token can read the private-chat-android repository.";
             }
         }
         catch (Exception ex)
         {
             logger.LogWarning(ex, "GitHub release check failed");
+            LastError = "The server couldn't reach GitHub.";
             return _cache?.Release;
         }
+        if (release is not null) LastError = null;
         _cache = (release, DateTime.UtcNow);
         return release;
     }

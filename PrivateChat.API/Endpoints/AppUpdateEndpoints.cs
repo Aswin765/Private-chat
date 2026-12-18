@@ -13,9 +13,13 @@ public static class AppUpdateEndpoints
         var g = app.MapGroup("/api/app/android").RequireAuthorization().RequireRateLimiting("api");
 
         g.MapGet("/", async (AppUpdateService updates) =>
-            await updates.LatestAsync() is { } r
-                ? Results.Ok(new AndroidUpdateDto(r.VersionCode, r.VersionName, r.Notes, r.Size))
-                : Results.NoContent());
+        {
+            if (!updates.Enabled)
+                return Results.Problem("Updates aren't set up on the server (AppUpdate__GitHubToken on Render).", statusCode: 503);
+            if (await updates.LatestAsync() is { } r)
+                return Results.Ok(new AndroidUpdateDto(r.VersionCode, r.VersionName, r.Notes, r.Size));
+            return updates.LastError is { } why ? Results.Problem(why, statusCode: 502) : Results.NoContent();
+        });
 
         g.MapGet("/download", async (AppUpdateService updates) =>
         {
