@@ -32,6 +32,8 @@ const api = spawn('dotnet', [resolve(project, 'bin/Debug/net10.0/PrivateChat.API
     Auth__GoogleClientId: 'e2e-not-used.apps.googleusercontent.com',
     Auth__AllowedEmails: 'alice@e2e.test,bob@e2e.test,carol@e2e.test,dave@e2e.test',
     Cors__AllowedOrigins: 'http://localhost:5173',
+    // All test browsers share one IP; the default 20 sign-ins a minute trips mid-run ("Too Many Requests").
+    RateLimit__AuthPerMinute: '1000',
   },
 })
 const stop = () => api.kill()

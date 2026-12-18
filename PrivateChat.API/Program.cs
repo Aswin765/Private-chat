@@ -96,9 +96,11 @@ builder.Services.AddRateLimiter(o =>
     static string Key(HttpContext ctx) =>
         ctx.User.FindFirst("sub")?.Value ?? ctx.Connection.RemoteIpAddress?.ToString() ?? "unknown";
 
+    // Sign-in attempts per IP per minute. RateLimit:AuthPerMinute lets the e2e tests (every browser on one IP) raise it.
+    var authPerMinute = config.GetValue("RateLimit:AuthPerMinute", 20);
     o.AddPolicy("auth", ctx => RateLimitPartition.GetFixedWindowLimiter(
         ctx.Connection.RemoteIpAddress?.ToString() ?? "unknown",
-        _ => new FixedWindowRateLimiterOptions { PermitLimit = 20, Window = TimeSpan.FromMinutes(1) }));
+        _ => new FixedWindowRateLimiterOptions { PermitLimit = authPerMinute, Window = TimeSpan.FromMinutes(1) }));
     o.AddPolicy("api", ctx => RateLimitPartition.GetFixedWindowLimiter(Key(ctx),
         _ => new FixedWindowRateLimiterOptions { PermitLimit = 300, Window = TimeSpan.FromMinutes(1) }));
     o.AddPolicy("upload", ctx => RateLimitPartition.GetFixedWindowLimiter(Key(ctx),
@@ -124,6 +126,7 @@ builder.Services.AddHostedService<DbKeepWarmService>(); // keeps Neon awake whil
 
 builder.Services.AddSignalR(o =>
 {
+    o.AddFilter<AllowListHubFilter>();
     o.MaximumReceiveMessageSize = 128 * 1024;
     o.EnableDetailedErrors = isDev;
 });
@@ -168,6 +171,22 @@ app.Use(async (ctx, next) =>
 
 app.UseCors();
 app.UseAuthentication();
+
+// An access token lasts up to 15 minutes: stop it working as soon as the account is removed from the approved list.
+app.Use(async (ctx, next) =>
+{
+    if (ctx.User.Identity?.IsAuthenticated == true)
+    {
+        var email = ctx.User.FindFirst("email")?.Value;
+        if (email is null || !ctx.RequestServices.GetRequiredService<AllowList>().IsAllowed(email))
+        {
+            ctx.Response.StatusCode = StatusCodes.Status403Forbidden;
+            return;
+        }
+    }
+    await next();
+});
+
 app.UseAuthorization();
 app.UseRateLimiter();
 

@@ -50,6 +50,8 @@ public class TokenService(AppDbContext db, IOptions<JwtOptions> jwt, IOptions<Au
     /// Exchanges a refresh token for a new pair. If an already-used token is presented again
     /// (possible theft), the whole token family is revoked and the user must sign in again.
     /// </summary>
+    private static readonly TimeSpan RotationGrace = TimeSpan.FromSeconds(30);
+
     public async Task<(User user, TokenPair tokens)?> RotateAsync(string raw)
     {
         var hash = Hash(raw);
@@ -58,6 +60,15 @@ public class TokenService(AppDbContext db, IOptions<JwtOptions> jwt, IOptions<Au
 
         if (token.RevokedAt is not null)
         {
+            // Two refreshes sent at once (e.g. the app and its background service) both present the same
+            // token: the second one arrives just after the first rotated it. That isn't theft, so for a few
+            // seconds after a rotation (not a sign-out, which revokes the whole family) give it a new pair.
+            var rotatedRecently = token.RevokedAt > DateTime.UtcNow - RotationGrace
+                && token.ExpiresAt > DateTime.UtcNow
+                && await db.RefreshTokens.AnyAsync(t => t.FamilyId == token.FamilyId && t.RevokedAt == null && t.CreatedAt >= token.RevokedAt);
+            if (rotatedRecently && await db.Users.FindAsync(token.UserId) is { } again)
+                return (again, await IssueAsync(again, token.FamilyId));
+
             await RevokeFamilyAsync(token.FamilyId);
             return null;
         }

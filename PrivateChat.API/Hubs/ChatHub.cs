@@ -68,7 +68,18 @@ public class ChatHub(
 
         // Cached lookups: no database round trips here once the users are known.
         var senderName = await users.NameAsync(Me) ?? throw new HubException("Unknown sender.");
-        if (!await users.ExistsAsync(req.To)) throw new HubException("Unknown recipient.");
+        if (await users.EmailAsync(req.To) is not { } toEmail || !allow.IsAllowed(toEmail))
+            throw new HubException("Unknown recipient.");
+
+        // Stored messages wait until the recipient comes online: cap how many one sender can pile up.
+        var online = presence.IsOnline(req.To);
+        if (!online)
+        {
+            var me = Me;
+            var waiting = await db.Envelopes.CountAsync(e => e.SenderId == me && e.RecipientId == req.To);
+            if (waiting >= chat.Value.MaxPendingEnvelopesPerRecipient)
+                throw new HubException("Too many messages are waiting for this contact to come online.");
+        }
 
         var env = new Envelope
         {
@@ -80,7 +91,6 @@ public class ChatHub(
         // Relay to an online recipient straight away and store the copy at the same time, instead of
         // making the recipient wait for the database write. The stored copy is what makes delivery
         // reliable: it stays until the recipient acknowledges it (see Ack), and clients ignore duplicates.
-        var online = presence.IsOnline(req.To);
         var save = db.SaveChangesAsync();
         var relay = online
             ? Clients.User(req.To.ToString()).SendAsync("envelope", new EnvelopeDto(env.Id, env.SenderId, env.Kind, env.Payload, env.CreatedAt))
@@ -143,7 +153,7 @@ public class ChatHub(
         if (req.Ring && !presence.IsActive(req.To))
         {
             var caller = await users.NameAsync(Me);
-            if (caller is not null && await users.ExistsAsync(req.To))
+            if (caller is not null && await users.EmailAsync(req.To) is { } toEmail && allow.IsAllowed(toEmail))
                 push.NotifyIncomingCall(req.To, Me, caller);
         }
         return online;
@@ -170,6 +180,24 @@ public class ChatHub(
         var me = Me;
         var now = DateTime.UtcNow;
         background.Run(d => d.Users.Where(u => u.Id == me).ExecuteUpdateAsync(s => s.SetProperty(u => u.LastSeenAt, now)));
+    }
+}
+
+/// <summary>
+/// Checks the approved list on every hub call, not only on connect, so removing someone from the
+/// list cuts off a connection that is already open (their access token can last up to 15 minutes).
+/// </summary>
+public sealed class AllowListHubFilter(AllowList allow) : IHubFilter
+{
+    public async ValueTask<object?> InvokeMethodAsync(HubInvocationContext ctx, Func<HubInvocationContext, ValueTask<object?>> next)
+    {
+        var email = ctx.Context.User?.FindFirst("email")?.Value;
+        if (email is null || !allow.IsAllowed(email))
+        {
+            ctx.Context.Abort();
+            throw new HubException("This account is no longer approved.");
+        }
+        return await next(ctx);
     }
 }
 
