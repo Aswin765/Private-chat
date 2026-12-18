@@ -96,9 +96,11 @@ builder.Services.AddRateLimiter(o =>
     static string Key(HttpContext ctx) =>
         ctx.User.FindFirst("sub")?.Value ?? ctx.Connection.RemoteIpAddress?.ToString() ?? "unknown";
 
+    // Sign-in attempts per IP per minute. RateLimit:AuthPerMinute lets the e2e tests (every browser on one IP) raise it.
+    var authPerMinute = config.GetValue("RateLimit:AuthPerMinute", 20);
     o.AddPolicy("auth", ctx => RateLimitPartition.GetFixedWindowLimiter(
         ctx.Connection.RemoteIpAddress?.ToString() ?? "unknown",
-        _ => new FixedWindowRateLimiterOptions { PermitLimit = 20, Window = TimeSpan.FromMinutes(1) }));
+        _ => new FixedWindowRateLimiterOptions { PermitLimit = authPerMinute, Window = TimeSpan.FromMinutes(1) }));
     o.AddPolicy("api", ctx => RateLimitPartition.GetFixedWindowLimiter(Key(ctx),
         _ => new FixedWindowRateLimiterOptions { PermitLimit = 300, Window = TimeSpan.FromMinutes(1) }));
     o.AddPolicy("upload", ctx => RateLimitPartition.GetFixedWindowLimiter(Key(ctx),
