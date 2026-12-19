@@ -221,6 +221,11 @@
   text-align: left;
 }
 .chat-row:hover { background: var(--panel-2); }
+/* Delete button on a chat row: shown on hover with a mouse; on touch, long-press the row instead. */
+.chat-row-item { position: relative; }
+.chat-row-delete { position: absolute; right: 8px; top: 50%; transform: translateY(-50%); opacity: 0; background: var(--panel); }
+.chat-row-item:hover .chat-row-delete, .chat-row-delete:focus-visible { opacity: 1; }
+@media (hover: none) { .chat-row-delete { display: none; } }
 .chat-row.active { background: var(--brand-soft); }
 .chat-row-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; border-bottom: 1px solid var(--border); padding-bottom: 10px; }
 .chat-row-top, .chat-row-bottom { display: flex; align-items: center; gap: 8px; }

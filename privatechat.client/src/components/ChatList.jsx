@@ -1,10 +1,10 @@
 import { useEffect, useMemo, useState } from 'react'
 import Avatar from './Avatar'
 import CallHistory from './CallHistory'
-import { IconMenu, IconSearch, Ticks } from './Icons'
+import { IconMenu, IconSearch, IconTrash, Ticks } from './Icons'
 import { formatListTime } from '../lib/format'
 
-export default function ChatList({ client, version, me, activePeer, onOpen, onOpenMenu, connectionState }) {
+export default function ChatList({ client, version, me, activePeer, onOpen, onOpenMenu, onDeleted, connectionState }) {
   const [tab, setTab] = useState('chats')
   const [chats, setChats] = useState([])
   const [query, setQuery] = useState('')
@@ -41,12 +41,30 @@ export default function ChatList({ client, version, me, activePeer, onOpen, onOp
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [chats, query, client, version])
 
+  // Right-click (or long-press on a phone) a chat to delete the contact. They come back with their next message.
+  const deleteContact = async (e, c) => {
+    e.preventDefault()
+    if (
+      !confirm(
+        `Delete ${c.name} from your contacts? All messages with them are deleted from this device. ` +
+          `They will appear again if they send you a new message.`,
+      )
+    )
+      return
+    await client.deleteContact(c.id)
+    onDeleted?.(c.id)
+  }
+
   const renderRow = (c) => {
     const chat = rows.byPeer.get(c.id)
     const typing = client.isTyping(c.id)
     return (
-      <li key={c.id}>
-        <button className={`chat-row ${activePeer === c.id ? 'active' : ''}`} onClick={() => onOpen(c.id)}>
+      <li key={c.id} className="chat-row-item">
+        <button
+          className={`chat-row ${activePeer === c.id ? 'active' : ''}`}
+          onClick={() => onOpen(c.id)}
+          onContextMenu={(e) => deleteContact(e, c)}
+        >
           <Avatar user={c} online={client.online.has(c.id)} />
           <span className="chat-row-main">
             <span className="chat-row-top">
@@ -69,6 +87,9 @@ export default function ChatList({ client, version, me, activePeer, onOpen, onOp
               {chat?.unread > 0 && <span className="badge">{chat.unread}</span>}
             </span>
           </span>
+        </button>
+        <button className="icon-btn chat-row-delete" onClick={(e) => deleteContact(e, c)} aria-label={`Delete ${c.name}`} title="Delete contact">
+          <IconTrash />
         </button>
       </li>
     )
