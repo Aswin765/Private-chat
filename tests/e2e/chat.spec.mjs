@@ -422,6 +422,17 @@ test.describe.serial('The One', () => {
     await expect(b.locator('.chat-row', { hasText: 'Alice' })).toContainText('Are you there?')
   })
 
+  test('delete contact from the chat list, then they come back with a new message', async () => {
+    const a = alice.page
+    const b = bob.page
+    b.once('dialog', (d) => d.accept())
+    await b.locator('.chat-row', { hasText: 'Alice' }).click({ button: 'right' })
+    await expect(b.locator('.chat-row', { hasText: 'Alice' })).toHaveCount(0)
+
+    await send(a, 'Back again')
+    await expect(b.locator('.chat-row', { hasText: 'Alice' })).toContainText('Back again')
+  })
+
   test('no JavaScript errors on either side', async () => {
     expect(pageErrors).toEqual([])
   })

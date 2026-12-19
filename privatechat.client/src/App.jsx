@@ -247,6 +247,7 @@ function ChatApp({ me, config, lockOnStart }) {
         activePeer={activePeer}
         onOpen={setActivePeer}
         onOpenMenu={() => setShowMenu(true)}
+        onDeleted={(id) => activePeer === id && setActivePeer(null)}
         connectionState={connectionState}
       />
 
