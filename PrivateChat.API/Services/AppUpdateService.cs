@@ -78,6 +78,20 @@ public sealed class AppUpdateService(IOptions<AppUpdateOptions> options, IHttpCl
         return location is { IsAbsoluteUri: true, Scheme: "https" } ? location.ToString() : null;
     }
 
+    /// <summary>
+    /// Opens the APK download from GitHub, for the server to pass on. Phones on some networks can't reach
+    /// GitHub's file servers, so the app downloads through this server instead. The caller disposes it.
+    /// </summary>
+    public async Task<HttpResponseMessage> OpenAssetAsync(long assetId, CancellationToken ct)
+    {
+        var client = Client();
+        client.Timeout = TimeSpan.FromMinutes(10);
+        var req = new HttpRequestMessage(HttpMethod.Get, $"https://api.github.com/repos/{options.Value.Repository}/releases/assets/{assetId}");
+        req.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/octet-stream"));
+        // GitHub answers with a redirect to its file servers; HttpClient drops the token when it follows it.
+        return await client.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, ct);
+    }
+
     private HttpClient Client(bool followRedirects = true)
     {
         var client = followRedirects
