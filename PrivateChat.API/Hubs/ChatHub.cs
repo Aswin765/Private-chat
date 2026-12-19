@@ -39,15 +39,14 @@ public class ChatHub(
         if (email is null || !allow.IsAllowed(email))
             throw new HubException("This account is no longer approved.");
 
-        if (presence.Connected(Me))
-            await Clients.Others.SendAsync("presence", Me, true, DateTime.UtcNow);
-        TouchLastSeen(); // in the background: the client can start sending right away (and it wakes the DB early)
+        // A connection alone isn't "online": the app reports when it's open on screen (SetActive).
+        presence.Connected(Me);
         await base.OnConnectedAsync();
     }
 
     public override async Task OnDisconnectedAsync(Exception? exception)
     {
-        if (presence.Disconnected(Me, Context.ConnectionId))
+        if (presence.Disconnected(Me, Context.ConnectionId)) // was open on screen: now last seen
         {
             TouchLastSeen();
             await Clients.Others.SendAsync("presence", Me, false, DateTime.UtcNow);
@@ -160,7 +159,12 @@ public class ChatHub(
     }
 
     /// <summary>The client reports whether the app is visible on screen (decides whether pushes are needed).</summary>
-    public void SetActive(bool active) => presence.SetActive(Me, Context.ConnectionId, active);
+    public async Task SetActive(bool active)
+    {
+        if (!presence.SetActive(Me, Context.ConnectionId, active)) return;
+        TouchLastSeen();
+        await Clients.Others.SendAsync("presence", Me, active, DateTime.UtcNow);
+    }
 
     public async Task Typing(Guid to)
     {
@@ -168,7 +172,7 @@ public class ChatHub(
         await Clients.User(to.ToString()).SendAsync("typing", Me);
     }
 
-    public Task<Guid[]> Online() => Task.FromResult(presence.OnlineUsers.ToArray());
+    public Task<Guid[]> Online() => Task.FromResult(presence.ActiveUsers.ToArray());
 
     private void Limit(int cost)
     {
