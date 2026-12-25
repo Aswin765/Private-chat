@@ -42,9 +42,9 @@ public class KeepAwakeService(IConfiguration config, IHttpClientFactory http, IL
 
 /// <summary>
 /// Neon's free database pauses after 5 minutes without queries, and the next query then waits
-/// for it to resume. While anyone has the app open, this runs a tiny query every 4 minutes so
-/// the database stays ready. When nobody is online it lets the database sleep, which keeps
-/// the free compute hours for when they are needed.
+/// for it to resume. While anyone has the app open on screen, this runs a tiny query every 4 minutes
+/// so the database stays ready. Phones stay connected in the background ("Stay connected"), so a
+/// connection alone doesn't count: otherwise the database never sleeps and uses up the free compute hours.
 /// </summary>
 public class DbKeepWarmService(IServiceScopeFactory scopes, PresenceTracker presence, ILogger<DbKeepWarmService> logger)
     : BackgroundService
@@ -54,7 +54,7 @@ public class DbKeepWarmService(IServiceScopeFactory scopes, PresenceTracker pres
         using var timer = new PeriodicTimer(TimeSpan.FromMinutes(4));
         while (await timer.WaitForNextTickAsync(ct))
         {
-            if (presence.OnlineUsers.Count == 0) continue;
+            if (presence.ActiveUsers.Count == 0) continue;
             try
             {
                 using var scope = scopes.CreateScope();
