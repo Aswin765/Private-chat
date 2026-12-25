@@ -201,6 +201,7 @@ app.MapUserEndpoints();
 app.MapAttachmentEndpoints();
 app.MapPushEndpoints();
 app.MapAppUpdateEndpoints();
+app.MapAdminEndpoints();
 app.MapRtcEndpoints();
 // Close a connection when its access token expires: the client reconnects straight away with a
 // fresh token, so a stolen token or a removed user can't keep a socket open indefinitely.
