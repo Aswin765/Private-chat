@@ -9,6 +9,12 @@ public class AuthOptions
     public string AllowedEmails { get; set; } = "";
 
     /// <summary>
+    /// Comma separated addresses that may restart the server from the app (Settings, Restart server).
+    /// Empty: nobody can.
+    /// </summary>
+    public string AdminEmails { get; set; } = "";
+
+    /// <summary>
     /// WebAuthn relying-party id for fingerprint / face sign-in (passkeys): the domain of the
     /// WEBSITE (e.g. privatechat-xyz.netlify.app), not of this API. Defaults to the host of the
     /// first Cors:AllowedOrigins entry. Changing it later invalidates every registered passkey.
