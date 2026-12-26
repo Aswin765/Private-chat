@@ -149,11 +149,23 @@ builder.Services.AddOpenApi();
 var app = builder.Build();
 
 // Create tables on first start (no migrations needed for this small schema).
-using (var scope = app.Services.CreateScope())
+// The free Neon database can take a while to wake, so wait for it instead of exiting
+// (an exit makes Render report a "server failure" and start the service again).
+for (var attempt = 1; ; attempt++)
 {
-    var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
-    await db.Database.EnsureCreatedAsync();
-    await SchemaUpgrade.EnsureAddedTablesAsync(db); // tables added after the first deploy (e.g. Passkeys)
+    try
+    {
+        using var scope = app.Services.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+        await db.Database.EnsureCreatedAsync();
+        await SchemaUpgrade.EnsureAddedTablesAsync(db); // tables added after the first deploy (e.g. Passkeys)
+        break;
+    }
+    catch (Exception ex) when (attempt < 6)
+    {
+        app.Logger.LogWarning(ex, "Database not ready (attempt {Attempt} of 6), retrying", attempt);
+        await Task.Delay(TimeSpan.FromSeconds(5 * attempt));
+    }
 }
 
 app.UseForwardedHeaders();
